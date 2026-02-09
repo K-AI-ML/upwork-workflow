@@ -1,0 +1,186 @@
+# upwork/client.py
+"""
+Upwork GraphQL Client – Architecture Document Section 3.
+
+Handles:
+  - OAuth 2.0 token management with automatic refresh (Section 3.1)
+  - GraphQL request execution against https://api.upwork.com/graphql
+  - Rate limit awareness (300 req/min per IP from Upwork docs)
+  - X-Upwork-API-TenantId header (from Upwork docs)
+  - GraphQL error handling (200 OK with error arrays)
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+
+from config import Settings
+from log import get_logger
+
+log = get_logger(__name__)
+
+
+class UpworkAuthError(Exception):
+    """Raised when token refresh fails permanently."""
+
+
+class UpworkRateLimitError(Exception):
+    """Raised when Upwork returns HTTP 429."""
+
+
+class UpworkGraphQLError(Exception):
+    """Raised when GraphQL response contains errors."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self.errors = errors
+        super().__init__(f"GraphQL errors: {errors}")
+
+
+class UpworkClient:
+    """
+    Async Upwork GraphQL client with OAuth2 token management.
+
+    Architecture Section 3:
+      - Endpoint: https://api.upwork.com/graphql
+      - Auth: OAuth 2.0 with refresh token grant
+      - Rate limit: 300 requests/min per IP
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._access_token = settings.upwork_access_token
+        self._refresh_token = settings.upwork_refresh_token
+        self._token_expires_at: datetime | None = None
+        self._http = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            limits=httpx.Limits(max_connections=10),
+        )
+        # Simple in-memory rate limiter: track request timestamps
+        self._request_times: list[float] = []
+        self._rate_limit = settings.upwork_rate_limit_rpm
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client."""
+        await self._http.aclose()
+
+    # ── Token Management ─────────────────────────────────────────────────
+
+    async def _ensure_token(self) -> None:
+        """Refresh the access token if expired or about to expire."""
+        if self._token_expires_at and datetime.now(timezone.utc) < (
+            self._token_expires_at - timedelta(minutes=5)
+        ):
+            return  # Token still valid
+
+        log.info("upwork_token_refresh_start")
+        try:
+            response = await self._http.post(
+                self._settings.upwork_token_url,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": self._refresh_token,
+                    "client_id": self._settings.upwork_client_id,
+                    "client_secret": self._settings.upwork_client_secret,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            response.raise_for_status()
+            token_data = response.json()
+
+            self._access_token = token_data["access_token"]
+            self._refresh_token = token_data.get("refresh_token", self._refresh_token)
+            expires_in = token_data.get("expires_in", 3600)
+            self._token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+
+            log.info(
+                "upwork_token_refreshed",
+                expires_in=expires_in,
+                expires_at=self._token_expires_at.isoformat(),
+            )
+        except httpx.HTTPStatusError as exc:
+            log.error("upwork_token_refresh_failed", status=exc.response.status_code)
+            raise UpworkAuthError(f"Token refresh failed: {exc.response.status_code}") from exc
+
+    # ── Rate Limiting ────────────────────────────────────────────────────
+
+    async def _wait_for_rate_limit(self) -> None:
+        """Simple sliding-window rate limiter: 300 req/min."""
+        now = asyncio.get_event_loop().time()
+        window_start = now - 60.0
+
+        # Purge old entries
+        self._request_times = [t for t in self._request_times if t > window_start]
+
+        if len(self._request_times) >= self._rate_limit:
+            sleep_time = 60.0 - (now - self._request_times[0])
+            if sleep_time > 0:
+                log.warning("upwork_rate_limit_throttle", sleep_seconds=round(sleep_time, 1))
+                await asyncio.sleep(sleep_time)
+
+        self._request_times.append(asyncio.get_event_loop().time())
+
+    # ── GraphQL Execution ────────────────────────────────────────────────
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=2, max=30),
+        retry=retry_if_exception_type(UpworkRateLimitError),
+        reraise=True,
+    )
+    async def execute(
+        self,
+        query: str,
+        variables: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Execute a GraphQL query/mutation against Upwork.
+
+        Handles:
+          - Token refresh before each request
+          - Rate limiting
+          - HTTP 429 retry
+          - GraphQL-level error detection (200 OK with error array)
+
+        Returns the 'data' portion of the GraphQL response.
+        """
+        await self._ensure_token()
+        await self._wait_for_rate_limit()
+
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {self._access_token}",
+            "Content-Type": "application/json",
+        }
+        if self._settings.upwork_tenant_id:
+            headers["X-Upwork-API-TenantId"] = self._settings.upwork_tenant_id
+
+        payload: dict[str, Any] = {"query": query}
+        if variables:
+            payload["variables"] = variables
+
+        log.debug("upwork_graphql_request", query_preview=query[:100])
+
+        response = await self._http.post(
+            self._settings.upwork_graphql_url,
+            json=payload,
+            headers=headers,
+        )
+
+        # HTTP 429 – rate limited by Upwork
+        if response.status_code == 429:
+            log.warning("upwork_rate_limited_429")
+            raise UpworkRateLimitError("HTTP 429 from Upwork")
+
+        response.raise_for_status()
+        result = response.json()
+
+        # GraphQL errors are returned inside a 200 response
+        if "errors" in result and result["errors"]:
+            log.error("upwork_graphql_errors", errors=result["errors"])
+            raise UpworkGraphQLError(result["errors"])
+
+        return result.get("data", {})

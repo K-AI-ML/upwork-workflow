@@ -1,0 +1,131 @@
+# config.py
+"""
+Configuration – Architecture Document Section 8.
+
+All configuration is managed through environment variables.
+Uses pydantic-settings for type-safe validation at startup.
+
+The freelancer profile is defined here in config — NOT stored in the DB
+and NOT fetched from Upwork.  The profile fields are embedded directly
+into the Gemini prompt so the LLM can evaluate jobs against them.
+
+Gemini rate limits are configured for the **free tier** of
+Gemini 2.5 Flash-Lite (as of the Dec 2025 update):
+  - 15 RPM  (requests per minute)
+  - 250,000 TPM  (tokens per minute, input)
+  - 1,000 RPD  (requests per day, resets midnight PT)
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment / .env file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- Upwork API (Section 3.1) ---
+    upwork_client_id: str
+    upwork_client_secret: str
+    upwork_access_token: str
+    upwork_refresh_token: str
+    upwork_tenant_id: str = ""
+
+    # --- Google Gemini (Section 4.3) ---
+    gemini_api_key: str
+
+    # --- Database (Section 5) ---
+    database_url: str  # postgresql+asyncpg://...
+
+    # --- Slack Webhooks (Section 6.1) ---
+    slack_webhook_jobs: str
+    slack_webhook_messages: str
+    slack_webhook_contracts: str
+    slack_webhook_offers: str
+    slack_webhook_activity: str
+
+    # --- Scheduler (Section 10) ---
+    schedule_hour: int = Field(default=9, ge=0, le=23)
+
+    # --- Upwork API constants (from Upwork docs) ---
+    upwork_graphql_url: str = "https://api.upwork.com/graphql"
+    upwork_token_url: str = "https://www.upwork.com/api/v3/oauth2/token"
+    upwork_rate_limit_rpm: int = 300
+
+    # --- Gemini model config (Section 4.3) ---
+    # Default model: gemini-2.5-flash-lite (free tier, best throughput)
+    gemini_model: str = "gemini-2.5-flash-lite"
+    gemini_temperature: float = 1.0
+
+    # --- Gemini Batch API rate limits (separate from standard API) ---
+    # See: https://ai.google.dev/gemini-api/docs/rate-limits#batch-mode
+    # Concurrent batch requests: 100 (hard limit, all tiers)
+    # Enqueued tokens per model: varies by tier
+    #   Free / Tier 1 Flash-Lite 2.5: 10,000,000
+    #   Tier 2 Flash-Lite 2.5: 500,000,000
+    #   Tier 3 Flash-Lite 2.5: 1,000,000,000
+    gemini_batch_enqueued_tokens: int = Field(
+        default=10_000_000,
+        description="Max enqueued tokens across all active batch jobs for this model",
+    )
+
+    # --- Freelancer Profile (provided in prompt, not from DB/Upwork) ---
+    # The profile is embedded into the Gemini evaluation prompt so the LLM
+    # can make a binary match decision against each job posting.
+    profile_skills: str = Field(
+        default="[]",
+        description='JSON array of skills, e.g. \'["Python", "FastAPI", "PostgreSQL"]\'',
+    )
+    profile_categories: str = Field(
+        default="[]",
+        description='JSON array of job categories, e.g. \'["Web Development", "Backend"]\'',
+    )
+    profile_hourly_rate: float = Field(
+        default=50.0,
+        ge=0,
+        description="Desired hourly rate in USD",
+    )
+    profile_bio: str = Field(
+        default="",
+        description="Professional overview / bio text for LLM context",
+    )
+    profile_search_keywords: str = Field(
+        default="[]",
+        description='JSON array of Upwork search keywords, e.g. \'["python backend", "api development"]\'',
+    )
+
+    # ── Derived profile helpers ──────────────────────────────────────────
+
+    def get_profile_dict(self) -> dict[str, Any]:
+        """
+        Return the profile as a plain dict ready for prompt embedding.
+
+        Parses the JSON string fields into Python lists.
+        """
+        return {
+            "skills": json.loads(self.profile_skills),
+            "categories": json.loads(self.profile_categories),
+            "hourly_rate": self.profile_hourly_rate,
+            "bio": self.profile_bio,
+            "search_keywords": json.loads(self.profile_search_keywords),
+        }
+
+    def get_search_keywords(self) -> list[str]:
+        """Return parsed search keywords list."""
+        return json.loads(self.profile_search_keywords)
+
+
+def get_settings() -> Settings:
+    """Instantiate and return validated settings. Fails fast on missing vars."""
+    return Settings()  # type: ignore[call-arg]
