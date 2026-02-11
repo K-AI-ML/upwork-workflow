@@ -2,15 +2,9 @@
 """
 AI Proposal Drafter – Architecture Document Section 4.2.
 
-Uses the **Gemini Batch API** to generate proposal drafts for all matched
-jobs in a single batch at 50% cost.
-
-Batch flow:
-  1. Build one request per matched job (profile + evaluation context → prompt)
-  2. Submit inline batch via ``client.batches.create``
-  3. Poll until complete
-  4. Parse each response through ProposalDraft schema
-  5. Return mapping of upwork_id → ProposalDraft
+Supports two modes (same as evaluator):
+  - **Batch mode** (gemini_use_batch=True): Single Batch API call, 50% cost.
+  - **Real-time mode** (default): Sequential requests, free-tier friendly.
 """
 
 from __future__ import annotations
@@ -93,7 +87,7 @@ Set proposed_rate close to the suggested_rate from the evaluation.
 """
 
 
-# ── Polling constants (same as evaluator) ────────────────────────────────
+# ── Polling constants ────────────────────────────────────────────────────
 _POLL_INTERVAL_SECONDS = 10
 _MAX_POLL_SECONDS = 600
 
@@ -111,10 +105,9 @@ class BatchDraftError(Exception):
 
 class ProposalDrafter:
     """
-    Drafts proposals for matched jobs using the Gemini Batch API.
+    Drafts proposals for matched jobs using Gemini.
 
-    All matched jobs are submitted in a single batch.
-    Rate limits enforced via BatchRateLimiter (concurrent jobs, enqueued tokens).
+    Supports batch mode (Tier 1+) and real-time sequential mode (free tier).
     """
 
     def __init__(self, settings: Settings, rate_limiter: BatchRateLimiter) -> None:
@@ -122,6 +115,8 @@ class ProposalDrafter:
         self._model = f"models/{settings.gemini_model}"
         self._temperature = settings.gemini_temperature
         self._limiter = rate_limiter
+        self._use_batch = settings.gemini_use_batch
+        self._rpm = settings.gemini_rpm
 
     async def draft_batch(
         self,
@@ -129,23 +124,87 @@ class ProposalDrafter:
         evaluations: dict[str, JobEvaluation],
         profile: dict[str, Any],
     ) -> dict[str, ProposalDraft]:
-        """
-        Generate proposal drafts for a batch of matched jobs.
-
-        Args:
-            matched_jobs: list of job dicts (only those with is_match=True).
-            evaluations: mapping upwork_id → JobEvaluation for each job.
-            profile: freelancer profile dict.
-
-        Returns:
-            dict mapping upwork_id → validated ProposalDraft.
-        """
+        """Generate proposal drafts for matched jobs."""
         if not matched_jobs:
             return {}
 
+        if self._use_batch:
+            return await self._draft_batch_api(matched_jobs, evaluations, profile)
+        else:
+            return await self._draft_realtime(matched_jobs, evaluations, profile)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # REAL-TIME MODE
+    # ══════════════════════════════════════════════════════════════════════
+
+    async def _draft_realtime(
+        self,
+        matched_jobs: list[dict[str, Any]],
+        evaluations: dict[str, JobEvaluation],
+        profile: dict[str, Any],
+    ) -> dict[str, ProposalDraft]:
+        """Send one draft request per job, rate-limited."""
+        total = len(matched_jobs)
+        log.info("realtime_draft_start", job_count=total, rpm=self._rpm)
+
+        schema = ProposalDraft.model_json_schema()
+        results: dict[str, ProposalDraft] = {}
+        delay = 60.0 / self._rpm
+
+        for i, job in enumerate(matched_jobs):
+            upwork_id = job["upwork_id"]
+            evaluation = evaluations[upwork_id]
+            prompt = _build_draft_prompt(job, profile, evaluation)
+
+            try:
+                response = await asyncio.to_thread(
+                    self._client.models.generate_content,
+                    model=self._model,
+                    contents=[{"parts": [{"text": prompt}], "role": "user"}],
+                    config={
+                        "system_instruction": {"parts": [{"text": _DRAFT_SYSTEM_PROMPT}]},
+                        "response_mime_type": "application/json",
+                        "response_schema": schema,
+                        "temperature": self._temperature,
+                    },
+                )
+
+                raw_text = response.text
+                draft = ProposalDraft.model_validate_json(raw_text)
+                results[upwork_id] = draft
+
+                log.info(
+                    "realtime_draft_result",
+                    progress=f"{i+1}/{total}",
+                    upwork_id=upwork_id,
+                    rate=draft.proposed_rate,
+                    title=job.get("title", "")[:60],
+                )
+
+            except (ValidationError, json.JSONDecodeError) as exc:
+                log.error("realtime_draft_parse_failed", upwork_id=upwork_id, error=str(exc))
+            except Exception as exc:
+                log.error("realtime_draft_request_failed", upwork_id=upwork_id, error=str(exc))
+
+            if i < total - 1:
+                await asyncio.sleep(delay)
+
+        log.info("realtime_draft_complete", total=total, parsed=len(results))
+        return results
+
+    # ══════════════════════════════════════════════════════════════════════
+    # BATCH MODE
+    # ══════════════════════════════════════════════════════════════════════
+
+    async def _draft_batch_api(
+        self,
+        matched_jobs: list[dict[str, Any]],
+        evaluations: dict[str, JobEvaluation],
+        profile: dict[str, Any],
+    ) -> dict[str, ProposalDraft]:
+        """Submit all drafts as a single Gemini Batch API call."""
         log.info("batch_draft_start", job_count=len(matched_jobs))
 
-        # ── 1. Build inline requests ─────────────────────────────────────
         schema = ProposalDraft.model_json_schema()
         inline_requests: list[dict[str, Any]] = []
 
@@ -168,10 +227,8 @@ class ProposalDrafter:
                 },
             })
 
-        # ── 2. Estimate token usage for batch rate limiting ──────────────
-        estimated_tokens = len(inline_requests) * 700  # drafts use more context
+        estimated_tokens = len(inline_requests) * 700
 
-        # ── 3. Submit batch within rate limiter context ──────────────────
         async with self._limiter.acquire_batch(estimated_tokens=estimated_tokens):
             batch_job = await asyncio.to_thread(
                 self._client.batches.create,
@@ -181,12 +238,11 @@ class ProposalDrafter:
             )
             job_name = batch_job.name
             log.info("batch_draft_submitted", batch_name=job_name, requests=len(inline_requests))
-
-            # ── 4. Poll until complete ───────────────────────────────────
             batch_job = await self._poll_until_done(job_name)
 
-        # ── 5. Parse results (outside the limiter — tokens released) ─────
         return self._parse_draft_responses(batch_job, matched_jobs)
+
+    # ── Shared helpers ───────────────────────────────────────────────────
 
     async def _poll_until_done(self, job_name: str) -> Any:
         """Poll the batch job until terminal state."""

@@ -80,6 +80,14 @@ class Settings(BaseSettings):
     # Default model: gemini-2.5-flash-lite (free tier, best throughput)
     gemini_model: str = "gemini-2.5-flash-lite"
     gemini_temperature: float = 1.0
+    gemini_use_batch: bool = Field(
+        default=False,
+        description="Use Batch API (50% cheaper, needs Tier 1+). False = real-time sequential.",
+    )
+    gemini_rpm: int = Field(
+        default=14,
+        description="Real-time requests per minute (free tier flash-lite: 15 RPM, leave 1 headroom).",
+    )
 
     # --- Gemini Batch API rate limits (separate from standard API) ---
     # See: https://ai.google.dev/gemini-api/docs/rate-limits#batch-mode

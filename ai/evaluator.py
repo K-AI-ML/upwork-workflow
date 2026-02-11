@@ -2,20 +2,14 @@
 """
 AI Job Alignment Evaluator – Architecture Document Section 4.1.
 
-Uses the **Gemini Batch API** to evaluate all new jobs in a single batch
-at 50% cost.  Each request embeds the freelancer profile features into
-the prompt so the LLM can make a binary match decision (is_match).
+Supports two modes:
+  - **Batch mode** (gemini_use_batch=True): Submit all jobs in a single Gemini
+    Batch API call at 50% cost.  Requires Tier 1+ quota.
+  - **Real-time mode** (default): Send one request at a time, rate-limited to
+    stay within free-tier RPM limits.  Slower but works on any tier.
 
-Batch flow:
-  1. Build one GenerateContentRequest per job (profile → prompt)
-  2. Submit as inline batch  (< 20 MB) via ``client.batches.create``
-  3. Poll until JOB_STATE_SUCCEEDED / FAILED
-  4. Parse each inlined response through the Pydantic schema
-  5. Return a list of (upwork_id, JobEvaluation) pairs
-
-If the batch is small enough (≤ 20 MB) we use inline requests/responses
-to avoid the File API round-trip.  For very large fetches the caller can
-chunk before calling ``evaluate_batch``.
+Each request embeds the freelancer profile features into the prompt so the LLM
+can make a binary match decision (is_match).
 """
 
 from __future__ import annotations
@@ -37,8 +31,6 @@ from log import get_logger
 log = get_logger(__name__)
 
 # ── System prompt ────────────────────────────────────────────────────────
-# Follows Gemini 3 best-practices: role → constraints → output format
-# placed in system instruction, profile context in user turn.
 
 _EVAL_SYSTEM_PROMPT = """\
 <role>
@@ -75,13 +67,7 @@ Respond ONLY with valid JSON matching the provided schema.  No preamble.
 
 
 def _build_eval_prompt(job: dict[str, Any], profile: dict[str, Any]) -> str:
-    """
-    Build the user-turn evaluation prompt.
-
-    The profile features are the matching criteria — they are fully
-    embedded here so the LLM has everything it needs to produce the
-    binary is_match flag.
-    """
+    """Build the user-turn evaluation prompt."""
     return f"""\
 <context>
 <freelancer_profile>
@@ -113,7 +99,7 @@ Return a structured JobEvaluation with is_match as a binary true/false.
 
 # ── Batch polling constants ──────────────────────────────────────────────
 _POLL_INTERVAL_SECONDS = 10
-_MAX_POLL_SECONDS = 600  # 10 minutes — inline batches are fast
+_MAX_POLL_SECONDS = 600
 
 _COMPLETED_STATES = frozenset({
     "JOB_STATE_SUCCEEDED",
@@ -129,13 +115,9 @@ class BatchEvaluationError(Exception):
 
 class JobEvaluator:
     """
-    Evaluates job postings against a user profile using the Gemini Batch API.
+    Evaluates job postings against a user profile using Gemini.
 
-    All jobs are submitted in a single batch.  Results are returned as a
-    mapping from upwork_id → JobEvaluation.
-
-    Rate limits for the free tier (Flash-Lite 2.5) are enforced via
-    BatchRateLimiter before each batch submission.
+    Supports batch mode (Tier 1+) and real-time sequential mode (free tier).
     """
 
     def __init__(self, settings: Settings, rate_limiter: BatchRateLimiter) -> None:
@@ -143,6 +125,8 @@ class JobEvaluator:
         self._model = f"models/{settings.gemini_model}"
         self._temperature = settings.gemini_temperature
         self._limiter = rate_limiter
+        self._use_batch = settings.gemini_use_batch
+        self._rpm = settings.gemini_rpm
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -154,30 +138,94 @@ class JobEvaluator:
         """
         Evaluate a batch of jobs against the profile.
 
-        Args:
-            jobs: list of normalised job dicts (must contain "upwork_id").
-            profile: freelancer profile dict with skills, categories, rate, bio.
-
-        Returns:
-            dict mapping upwork_id → validated JobEvaluation.
-            Jobs that failed parsing are logged and omitted.
+        Routes to batch or real-time mode based on config.
         """
         if not jobs:
             return {}
 
+        if self._use_batch:
+            return await self._evaluate_batch_api(jobs, profile)
+        else:
+            return await self._evaluate_realtime(jobs, profile)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # REAL-TIME MODE — sequential requests with RPM throttling
+    # ══════════════════════════════════════════════════════════════════════
+
+    async def _evaluate_realtime(
+        self,
+        jobs: list[dict[str, Any]],
+        profile: dict[str, Any],
+    ) -> dict[str, JobEvaluation]:
+        """Send one request per job, rate-limited to stay within free-tier RPM."""
+        total = len(jobs)
+        eta_minutes = round(total * 60.0 / self._rpm / 60.0, 1)
+        log.info("realtime_eval_start", job_count=total, rpm=self._rpm, eta_minutes=eta_minutes)
+
+        schema = JobEvaluation.model_json_schema()
+        results: dict[str, JobEvaluation] = {}
+        delay = 60.0 / self._rpm  # seconds between requests
+
+        for i, job in enumerate(jobs):
+            upwork_id = job.get("upwork_id", f"unknown-{i}")
+
+            try:
+                response = await asyncio.to_thread(
+                    self._client.models.generate_content,
+                    model=self._model,
+                    contents=[{"parts": [{"text": _build_eval_prompt(job, profile)}], "role": "user"}],
+                    config={
+                        "system_instruction": {"parts": [{"text": _EVAL_SYSTEM_PROMPT}]},
+                        "response_mime_type": "application/json",
+                        "response_schema": schema,
+                        "temperature": self._temperature,
+                    },
+                )
+
+                raw_text = response.text
+                evaluation = JobEvaluation.model_validate_json(raw_text)
+                results[upwork_id] = evaluation
+
+                log.info(
+                    "realtime_eval_result",
+                    progress=f"{i+1}/{total}",
+                    upwork_id=upwork_id,
+                    is_match=evaluation.is_match,
+                    title=job.get("title", "")[:60],
+                )
+
+            except (ValidationError, json.JSONDecodeError) as exc:
+                log.error("realtime_eval_parse_failed", upwork_id=upwork_id, error=str(exc))
+            except Exception as exc:
+                log.error("realtime_eval_request_failed", upwork_id=upwork_id, error=str(exc))
+
+            # Rate limit: wait between requests (skip after last)
+            if i < total - 1:
+                await asyncio.sleep(delay)
+
+        log.info(
+            "realtime_eval_complete",
+            total=total,
+            parsed=len(results),
+            matches=sum(1 for e in results.values() if e.is_match),
+        )
+        return results
+
+    # ══════════════════════════════════════════════════════════════════════
+    # BATCH MODE — single Batch API call (requires Tier 1+)
+    # ══════════════════════════════════════════════════════════════════════
+
+    async def _evaluate_batch_api(
+        self,
+        jobs: list[dict[str, Any]],
+        profile: dict[str, Any],
+    ) -> dict[str, JobEvaluation]:
+        """Submit all jobs as a single Gemini Batch API call."""
         log.info("batch_eval_start", job_count=len(jobs))
 
-        # ── 1. Build inline requests ─────────────────────────────────────
         inline_requests = self._build_inline_requests(jobs, profile)
-
-        # ── 2. Estimate token usage for batch rate limiting ──────────────
-        # Rough estimate: ~500 tokens per prompt (profile + job description).
-        # The Batch API limit is on enqueued tokens across all active jobs.
         estimated_tokens = len(inline_requests) * 500
 
-        # ── 3. Submit batch within rate limiter context ──────────────────
-        # The context manager acquires a concurrent job slot and token
-        # budget, then releases both when the batch completes.
         async with self._limiter.acquire_batch(estimated_tokens=estimated_tokens):
             batch_job = await asyncio.to_thread(
                 self._client.batches.create,
@@ -187,14 +235,11 @@ class JobEvaluator:
             )
             job_name = batch_job.name
             log.info("batch_eval_submitted", batch_name=job_name, requests=len(inline_requests))
-
-            # ── 4. Poll until complete ───────────────────────────────────
             batch_job = await self._poll_until_done(job_name)
 
-        # ── 5. Parse results (outside the limiter — tokens released) ─────
         return self._parse_eval_responses(batch_job, jobs)
 
-    # ── Internal helpers ─────────────────────────────────────────────────
+    # ── Shared helpers ───────────────────────────────────────────────────
 
     def _build_inline_requests(
         self,
@@ -259,12 +304,7 @@ class JobEvaluator:
         batch_job: Any,
         jobs: list[dict[str, Any]],
     ) -> dict[str, JobEvaluation]:
-        """
-        Parse inline batch responses into validated JobEvaluation objects.
-
-        Responses are returned in the same order as the input requests,
-        so we zip them with the original jobs list to map upwork_id → result.
-        """
+        """Parse inline batch responses into validated JobEvaluation objects."""
         results: dict[str, JobEvaluation] = {}
 
         inlined = (
