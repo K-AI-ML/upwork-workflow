@@ -115,14 +115,27 @@ async def run_job_discovery(
         await session.commit()
     stats["new"] = len(new_jobs)
 
-    if not new_jobs:
+    # ── Step 3b: Recover unevaluated jobs from previous failed runs ──────
+    # If a prior Gemini call failed, those jobs are still status="new".
+    # Merge them in so they get evaluated this cycle.
+    async with db.session() as session:
+        repo = Repository(session)
+        all_pending = await repo.get_jobs_by_status("new")
+
+    seen_uids = {j.upwork_id for j in new_jobs}
+    recovered = [j for j in all_pending if j.upwork_id not in seen_uids]
+    if recovered:
+        log.info("pipeline_recovered_unevaluated", count=len(recovered))
+    all_new_jobs = list(new_jobs) + recovered
+
+    if not all_new_jobs:
         log.info("pipeline_all_jobs_duplicates")
         return stats
 
     # ── Step 4: BATCH evaluate all new jobs ──────────────────────────────
     # Build dicts and a lookup map for later DB writes
-    job_dicts = [_job_model_to_dict(j) for j in new_jobs]
-    model_by_uid: dict[str, Job] = {j.upwork_id: j for j in new_jobs}
+    job_dicts = [_job_model_to_dict(j) for j in all_new_jobs]
+    model_by_uid: dict[str, Job] = {j.upwork_id: j for j in all_new_jobs}
 
     try:
         evaluations: dict[str, JobEvaluation] = await evaluator.evaluate_batch(
