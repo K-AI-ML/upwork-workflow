@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,7 +46,20 @@ class Settings(BaseSettings):
     gemini_api_key: str
 
     # --- Database (Section 5) ---
-    database_url: str  # postgresql+asyncpg://...
+    database_url: str  # Supabase connection string; auto-converted to psycopg async
+
+    @field_validator("database_url")
+    @classmethod
+    def _force_psycopg(cls, v: str) -> str:
+        """Accept any PostgreSQL URL and ensure it uses the psycopg3 async driver."""
+        # Strip existing driver specs
+        for prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://", "postgresql+psycopg://", "postgres://"):
+            if v.startswith(prefix):
+                v = "postgresql+psycopg://" + v[len(prefix):]
+                return v
+        if v.startswith("postgresql://"):
+            v = "postgresql+psycopg://" + v[len("postgresql://"):]
+        return v
 
     # --- Slack Webhooks (Section 6.1) ---
     slack_webhook_jobs: str

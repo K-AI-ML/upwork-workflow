@@ -3,6 +3,7 @@
 Database Client – Architecture Document Section 5.
 
 Async SQLAlchemy 2.0 engine and session factory for Supabase PostgreSQL.
+Uses psycopg3 (postgresql+psycopg://) so standard Supabase URLs work directly.
 """
 
 from __future__ import annotations
@@ -25,12 +26,19 @@ class Database:
     """Manages the async SQLAlchemy engine and session factory."""
 
     def __init__(self, settings: Settings) -> None:
+        # Supabase session pooler (port 6543) runs PgBouncer in transaction
+        # mode, which does not support prepared statements.  Tell psycopg to
+        # skip the prepare step so every query goes through the simple or
+        # extended-query protocol without server-side statement caching.
+        connect_args: dict = {"prepare_threshold": None}
+
         self._engine: AsyncEngine = create_async_engine(
             settings.database_url,
             echo=False,
             pool_size=5,
             max_overflow=2,
             pool_pre_ping=True,
+            connect_args=connect_args,
         )
         self._session_factory = async_sessionmaker(
             self._engine,

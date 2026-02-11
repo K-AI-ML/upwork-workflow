@@ -59,6 +59,7 @@ class UpworkClient:
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, connect=10.0),
             limits=httpx.Limits(max_connections=10),
+            headers={"User-Agent": "UpworkWorkflow/1.0"},
         )
         # Simple in-memory rate limiter: track request timestamps
         self._request_times: list[float] = []
@@ -71,8 +72,20 @@ class UpworkClient:
     # ── Token Management ─────────────────────────────────────────────────
 
     async def _ensure_token(self) -> None:
-        """Refresh the access token if expired or about to expire."""
-        if self._token_expires_at and datetime.now(timezone.utc) < (
+        """Refresh the access token if expired or about to expire.
+
+        On first call we assume the token from config is still valid and
+        skip the refresh.  It will be refreshed on the next call after the
+        estimated expiry, or reactively when a 401 is received.
+        """
+        if self._token_expires_at is None:
+            # First call — trust the token from .env; assume it's valid
+            # for 1 hour.  A 401 during execute() will trigger a retry
+            # which will come back here after we reset _token_expires_at.
+            self._token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+            return
+
+        if datetime.now(timezone.utc) < (
             self._token_expires_at - timedelta(minutes=5)
         ):
             return  # Token still valid
@@ -169,6 +182,13 @@ class UpworkClient:
             json=payload,
             headers=headers,
         )
+
+        # HTTP 401 – token expired; force refresh and let tenacity retry
+        if response.status_code == 401:
+            log.warning("upwork_token_expired_401")
+            self._token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+            await self._ensure_token()
+            raise UpworkRateLimitError("HTTP 401 — token refreshed, retrying")
 
         # HTTP 429 – rate limited by Upwork
         if response.status_code == 429:
