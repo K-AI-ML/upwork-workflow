@@ -40,7 +40,7 @@ from db.repository import Repository
 from log import get_logger
 from slack.notifier import SlackNotifier
 from upwork.client import UpworkClient
-from upwork.jobs import fetch_jobs
+from upwork.jobs import fetch_job_detail, fetch_jobs
 
 log = get_logger(__name__)
 
@@ -109,6 +109,9 @@ async def run_job_discovery(
         return stats
 
     # ── Step 3: Deduplicate via Supabase ─────────────────────────────────
+    # Preserve job_url before upsert strips it (not a DB column)
+    url_map = {job["upwork_id"]: job.get("job_url") for job in raw_jobs if job.get("job_url")}
+
     async with db.session() as session:
         repo = Repository(session)
         new_jobs = await repo.upsert_jobs(raw_jobs)
@@ -135,6 +138,10 @@ async def run_job_discovery(
     # ── Step 4: BATCH evaluate all new jobs ──────────────────────────────
     # Build dicts and a lookup map for later DB writes
     job_dicts = [_job_model_to_dict(j) for j in all_new_jobs]
+    # Re-attach job_url (not stored in DB)
+    for jd in job_dicts:
+        if jd["upwork_id"] in url_map:
+            jd["job_url"] = url_map[jd["upwork_id"]]
     model_by_uid: dict[str, Job] = {j.upwork_id: j for j in all_new_jobs}
 
     try:
@@ -216,6 +223,14 @@ async def run_job_discovery(
     if not matched_job_dicts:
         log.info("pipeline_no_matches_to_draft")
         return stats
+
+    # ── Step 5c: Enrich matched jobs with activity stats + client detail ──
+    for jd in matched_job_dicts:
+        uid = jd["upwork_id"]
+        detail = await fetch_job_detail(upwork, uid)
+        if detail:
+            jd["activity"] = detail["activity"]
+            jd["client_detail"] = detail["client_detail"]
 
     # ── Step 6: BATCH draft proposals for matched jobs ───────────────────
     try:

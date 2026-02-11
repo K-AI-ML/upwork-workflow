@@ -12,7 +12,7 @@ from typing import Any
 
 from log import get_logger
 from upwork.client import UpworkClient
-from upwork.queries import JOB_CONTENTS, ONTOLOGY_CATEGORIES, ONTOLOGY_SKILLS, SEARCH_JOBS
+from upwork.queries import JOB_CONTENTS, JOB_DETAIL, ONTOLOGY_CATEGORIES, ONTOLOGY_SKILLS, SEARCH_JOBS
 
 log = get_logger(__name__)
 
@@ -55,12 +55,16 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
         "budget": budget,
         "client_info": {
             "total_hires": client_raw.get("totalHires"),
+            "total_posted_jobs": client_raw.get("totalPostedJobs"),
             "total_spent": client_raw.get("totalSpent", {}).get("rawValue") if client_raw.get("totalSpent") else None,
             "total_reviews": client_raw.get("totalReviews"),
             "total_feedback": client_raw.get("totalFeedback"),
             "verification_status": client_raw.get("verificationStatus"),
             "country": (client_raw.get("location") or {}).get("country"),
+            "city": (client_raw.get("location") or {}).get("city"),
+            "timezone": (client_raw.get("location") or {}).get("timezone"),
         },
+        "total_applicants": node.get("totalApplicants"),
         "status": "new",
     }
 
@@ -185,3 +189,60 @@ async def fetch_skills(
         variables={"limit": limit, "offset": offset},
     )
     return data.get("ontologySkills", [])
+
+
+async def fetch_job_detail(
+    client: UpworkClient,
+    upwork_id: str,
+) -> dict[str, Any] | None:
+    """
+    Fetch detailed job info: activity stats + rich client data.
+
+    Called only for matched jobs to minimize API calls.
+    Returns a dict with 'activity' and 'client_detail' keys, or None on failure.
+    """
+    try:
+        data = await client.execute(JOB_DETAIL, {"id": upwork_id})
+        log.debug("job_detail_raw_response", upwork_id=upwork_id, data_keys=list(data.keys()) if data else None, raw=str(data)[:500])
+        posting = data.get("marketplaceJobPosting")
+        if not posting:
+            log.warning("job_detail_empty", upwork_id=upwork_id)
+            return None
+
+        # Activity stats
+        activity_stat = posting.get("activityStat") or {}
+        job_activity = activity_stat.get("jobActivity") or {}
+
+        activity = {
+            "total_hired": job_activity.get("totalHired"),
+            "interviewing": job_activity.get("totalInvitedToInterview"),
+            "invites_sent": job_activity.get("invitesSent"),
+            "unanswered_invites": job_activity.get("totalUnansweredInvites"),
+            "total_offered": job_activity.get("totalOffered"),
+            "last_client_activity": job_activity.get("lastClientActivity"),
+        }
+
+        # Rich client info from clientCompanyPublic
+        company_raw = posting.get("clientCompanyPublic") or {}
+        pv_raw = company_raw.get("paymentVerification") or {}
+        country_raw = company_raw.get("country") or {}
+
+        client_detail = {
+            "payment_verified": pv_raw.get("status"),
+            "country": country_raw.get("name"),
+            "city": company_raw.get("city"),
+            "state": company_raw.get("state"),
+            "timezone": company_raw.get("timezone"),
+        }
+
+        log.info(
+            "job_detail_fetched",
+            upwork_id=upwork_id,
+            hired=activity.get("total_hired"),
+            interviewing=activity.get("interviewing"),
+        )
+        return {"activity": activity, "client_detail": client_detail}
+
+    except Exception:
+        log.warning("job_detail_fetch_failed", upwork_id=upwork_id, exc_info=True)
+        return None

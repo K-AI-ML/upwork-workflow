@@ -80,7 +80,7 @@ def format_job_match(
     """
     title = job.get("title", "Untitled")
     upwork_id = job.get("upwork_id", "")
-    url = job_url or job.get("job_url") or f"https://www.upwork.com/jobs/~0{upwork_id}"
+    url = job_url or job.get("job_url") or f"https://www.upwork.com/jobs/~02{upwork_id}"
     is_match = evaluation.get("is_match", False)
     indicator = "✅ MATCH" if is_match else "❌ SKIP"
 
@@ -93,18 +93,74 @@ def format_job_match(
     matched_str = ", ".join(matched) if matched else "None"
     missing_str = ", ".join(missing) if missing else "None"
 
-    # Client info
+    # Client info (basic from search)
     client = job.get("client_info", {})
+    # Rich client detail (from job detail enrichment)
+    cd = job.get("client_detail", {})
     client_parts = []
-    if client.get("total_feedback"):
-        client_parts.append(f"⭐ {client['total_feedback']}")
-    if client.get("total_spent"):
-        client_parts.append(f"💰 ${client['total_spent']} spent")
-    if client.get("total_hires"):
-        client_parts.append(f"👥 {client['total_hires']} hires")
-    if client.get("country"):
-        client_parts.append(f"📍 {client['country']}")
+    # Payment verification
+    pv = cd.get("payment_verified") or client.get("verification_status")
+    if pv:
+        is_verified = "verified" in str(pv).lower()
+        client_parts.append(f"{'✅' if is_verified else '❌'} Payment {pv}")
+    # Rating
+    feedback = client.get("total_feedback")
+    if feedback:
+        client_parts.append(f"⭐ {feedback}")
+    reviews = client.get("total_reviews")
+    if reviews:
+        client_parts.append(f"({reviews} reviews)")
+    # Spend
+    spent = client.get("total_spent")
+    if spent:
+        # Format large numbers nicely
+        try:
+            spent_val = float(spent)
+            if spent_val >= 1_000_000:
+                spent_str = f"${spent_val / 1_000_000:.1f}M"
+            elif spent_val >= 1_000:
+                spent_str = f"${spent_val / 1_000:.0f}K"
+            else:
+                spent_str = f"${spent_val:,.0f}"
+        except (ValueError, TypeError):
+            spent_str = f"${spent}"
+        client_parts.append(f"💰 {spent_str} spent")
+    # Hires + jobs posted
+    hires = client.get("total_hires")
+    if hires:
+        client_parts.append(f"👥 {hires} hires")
+    posted = client.get("total_posted_jobs")
+    if posted:
+        client_parts.append(f"📋 {posted} jobs posted")
+    # Location
+    country = cd.get("country") or client.get("country")
+    city = cd.get("city") or client.get("city")
+    loc = f"{city}, {country}" if city and country else (country or "")
+    if loc:
+        tz = cd.get("timezone") or client.get("timezone")
+        loc_str = f"📍 {loc}"
+        if tz:
+            loc_str += f" ({tz})"
+        client_parts.append(loc_str)
     client_summary = " · ".join(client_parts) if client_parts else "No client info"
+
+    # Activity stats
+    activity = job.get("activity", {})
+    total_applicants = job.get("total_applicants")
+    activity_parts = []
+    if total_applicants is not None:
+        activity_parts.append(f"📨 {total_applicants} proposals")
+    if activity.get("interviewing") is not None:
+        activity_parts.append(f"🎤 {activity['interviewing']} interviewing")
+    if activity.get("invites_sent") is not None:
+        activity_parts.append(f"✉️ {activity['invites_sent']} invites sent")
+    if activity.get("unanswered_invites") is not None:
+        activity_parts.append(f"🔇 {activity['unanswered_invites']} unanswered")
+    if activity.get("total_hired") is not None:
+        activity_parts.append(f"✅ {activity['total_hired']} hired")
+    if activity.get("last_client_activity"):
+        activity_parts.append(f"🕐 Last active: {activity['last_client_activity']}")
+    activity_summary = " · ".join(activity_parts) if activity_parts else ""
 
     # Budget
     budget = job.get("budget", {})
@@ -137,8 +193,13 @@ def format_job_match(
             ("Budget", budget_text),
             ("Client", client_summary),
         ]),
-        _divider(),
     ]
+
+    # Activity stats (if enriched)
+    if activity_summary:
+        blocks.append(_context(f"📊 *Activity:* {activity_summary}"))
+
+    blocks.append(_divider())
 
     # Reasoning
     if reasoning:

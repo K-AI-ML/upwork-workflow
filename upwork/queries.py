@@ -43,6 +43,7 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 }
                 client {
                     totalHires
+                    totalPostedJobs
                     totalSpent {
                         rawValue
                         currency
@@ -52,8 +53,11 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                     verificationStatus
                     location {
                         country
+                        city
+                        timezone
                     }
                 }
+                totalApplicants
             }
         }
     }
@@ -67,6 +71,39 @@ query JobContents($ids: [ID!]!) {
     marketplaceJobPostingsContents(ids: $ids) {
         id
         ciphertext
+    }
+}
+"""
+
+# ── Job Detail (activity stats + rich client info) ───────────────────
+
+JOB_DETAIL = """
+query JobDetail($id: ID!) {
+    marketplaceJobPosting(id: $id) {
+        id
+        activityStat {
+            jobActivity {
+                lastClientActivity
+                invitesSent
+                totalInvitedToInterview
+                totalHired
+                totalUnansweredInvites
+                totalOffered
+                totalRecommended
+            }
+        }
+        clientCompanyPublic {
+            id
+            country {
+                name
+            }
+            state
+            city
+            timezone
+            paymentVerification {
+                status
+            }
+        }
     }
 }
 """
