@@ -1,26 +1,16 @@
 # main.py
 """
 Entry Point.
-
-Architecture Document Sections 7 & 10:
-  - APScheduler triggers the daily pipeline at the configured hour
-  - The service runs as a long-lived Python process
-  - Additional pipelines (contracts, messages) run on separate schedules
-
-Lifecycle:
-  1. Load and validate configuration
-  2. Initialize all clients (Upwork, Database, Gemini, Slack)
-  3. Ensure database tables exist
-  4. Register scheduled jobs
-  5. Run the scheduler until interrupted
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 import sys
 
+from aiohttp import web
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from ai.drafter import ProposalDrafter
@@ -39,36 +29,39 @@ log = get_logger(__name__)
 
 
 class Application:
-    """
-    Top-level application container.
-
-    Owns the lifecycle of all clients and the scheduler.
-    Architecture principle: "One clear owner per module."
-    """
-
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.db = Database(settings)
         self.upwork = UpworkClient(settings)
-
-        # Shared rate limiter — single instance enforces Gemini Batch API
-        # limits (concurrent jobs, enqueued tokens) across evaluator + drafter.
         self.gemini_limiter = BatchRateLimiter(settings)
         self.evaluator = JobEvaluator(settings, self.gemini_limiter)
         self.drafter = ProposalDrafter(settings, self.gemini_limiter)
-
         self.notifier = SlackNotifier(settings)
         self.scheduler = AsyncIOScheduler()
+        self._runner: web.AppRunner | None = None
 
     async def startup(self) -> None:
-        """Initialize resources and create tables if needed."""
         log.info("app_startup")
         await self.db.create_tables()
 
+        # Start health check server for Cloud Run
+        health_app = web.Application()
+        health_app.router.add_get("/", self._health_check)
+        self._runner = web.AppRunner(health_app)
+        await self._runner.setup()
+        port = int(os.environ.get("PORT", 8080))
+        site = web.TCPSite(self._runner, "0.0.0.0", port)
+        await site.start()
+        log.info("health_server_started", port=port)
+
+    async def _health_check(self, request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
     async def shutdown(self) -> None:
-        """Clean up all resources."""
         log.info("app_shutdown")
         self.scheduler.shutdown(wait=False)
+        if self._runner:
+            await self._runner.cleanup()
         await self.upwork.close()
         await self.notifier.close()
         await self.db.close()
@@ -76,7 +69,6 @@ class Application:
     # ── Scheduled job wrappers ───────────────────────────────────────────
 
     async def _run_job_discovery(self) -> None:
-        """Wrapper for the job discovery pipeline with error boundary."""
         try:
             stats = await run_job_discovery(
                 settings=self.settings,
@@ -91,7 +83,6 @@ class Application:
             log.exception("scheduled_job_discovery_error")
 
     async def _run_contract_sync(self) -> None:
-        """Wrapper for the contract sync pipeline."""
         try:
             stats = await run_contract_sync(
                 settings=self.settings,
@@ -104,7 +95,6 @@ class Application:
             log.exception("scheduled_contract_sync_error")
 
     async def _run_offer_check(self) -> None:
-        """Wrapper for the offer check pipeline."""
         try:
             stats = await run_offer_check(
                 settings=self.settings,
@@ -116,7 +106,6 @@ class Application:
             log.exception("scheduled_offer_check_error")
 
     async def _run_message_sync(self) -> None:
-        """Wrapper for the message sync pipeline."""
         try:
             stats = await run_message_sync(
                 settings=self.settings,
@@ -129,52 +118,23 @@ class Application:
             log.exception("scheduled_message_sync_error")
 
     def register_schedules(self) -> None:
-        """
-        Register all scheduled pipelines.
-
-        Architecture Section 10:
-          - Job discovery: daily at configured hour
-          - Contract sync: every 4 hours
-          - Offer check: every 2 hours
-          - Message sync: every 30 minutes
-        """
         hour = self.settings.schedule_hour
 
-        # Daily job discovery at configured hour
         self.scheduler.add_job(
-            self._run_job_discovery,
-            "cron",
-            hour=hour,
-            minute=0,
-            id="job_discovery",
-            replace_existing=True,
+            self._run_job_discovery, "cron", hour=hour, minute=0,
+            id="job_discovery", replace_existing=True,
         )
-
-        # Contract sync every 4 hours
         self.scheduler.add_job(
-            self._run_contract_sync,
-            "interval",
-            hours=4,
-            id="contract_sync",
-            replace_existing=True,
+            self._run_contract_sync, "interval", hours=4,
+            id="contract_sync", replace_existing=True,
         )
-
-        # Offer check every 2 hours
         self.scheduler.add_job(
-            self._run_offer_check,
-            "interval",
-            hours=2,
-            id="offer_check",
-            replace_existing=True,
+            self._run_offer_check, "interval", hours=2,
+            id="offer_check", replace_existing=True,
         )
-
-        # Message sync every 30 minutes
         self.scheduler.add_job(
-            self._run_message_sync,
-            "interval",
-            minutes=30,
-            id="message_sync",
-            replace_existing=True,
+            self._run_message_sync, "interval", minutes=30,
+            id="message_sync", replace_existing=True,
         )
 
         log.info(
@@ -187,7 +147,6 @@ class Application:
 
 
 async def run() -> None:
-    """Main async entry point."""
     setup_logging()
     log.info("app_starting")
 
@@ -199,7 +158,6 @@ async def run() -> None:
 
     app = Application(settings)
 
-    # Handle graceful shutdown
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
 
@@ -217,11 +175,9 @@ async def run() -> None:
 
         log.info("app_running", msg="Waiting for scheduled jobs...")
 
-        # Run an initial discovery on startup (optional but useful)
         log.info("running_initial_job_discovery")
         await app._run_job_discovery()
 
-        # Wait until shutdown signal
         await shutdown_event.wait()
 
     except KeyboardInterrupt:
@@ -232,7 +188,6 @@ async def run() -> None:
 
 
 def main() -> None:
-    """Synchronous entry point for console_scripts."""
     asyncio.run(run())
 
 
