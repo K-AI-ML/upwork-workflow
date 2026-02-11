@@ -41,9 +41,10 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
         }
 
     ct = node.get("ciphertext")
+    log.debug("job_node_ids", id=node.get("id"), ciphertext=ct)
     return {
         "upwork_id": str(node["id"]),
-        "job_url": f"https://www.upwork.com/jobs/~{ct}" if ct else None,
+        "job_url": f"https://www.upwork.com/jobs/{ct}" if ct else None,
         "title": node.get("title", ""),
         "description": node.get("description", ""),
         "skills": [
@@ -145,7 +146,7 @@ async def fetch_jobs(
             for job in missing_url:
                 ct = cipher_map.get(job["upwork_id"])
                 if ct:
-                    job["job_url"] = f"https://www.upwork.com/jobs/~{ct}"
+                    job["job_url"] = f"https://www.upwork.com/jobs/{ct}"
             log.info("upwork_ciphertexts_fetched", resolved=len(cipher_map), total=len(job_ids))
         except Exception:
             log.warning("upwork_ciphertexts_fetch_failed", exc_info=True)

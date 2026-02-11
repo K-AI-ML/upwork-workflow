@@ -80,7 +80,7 @@ def format_job_match(
     """
     title = job.get("title", "Untitled")
     upwork_id = job.get("upwork_id", "")
-    url = job_url or job.get("job_url") or f"https://www.upwork.com/jobs/~{upwork_id}"
+    url = job_url or job.get("job_url") or f"https://www.upwork.com/jobs/~0{upwork_id}"
     is_match = evaluation.get("is_match", False)
     indicator = "✅ MATCH" if is_match else "❌ SKIP"
 
