@@ -120,23 +120,47 @@ Create 5 incoming webhooks in your Slack app:
 | `SLACK_WEBHOOK_OFFERS` | Offers received |
 | `SLACK_WEBHOOK_ACTIVITY` | Work diary summaries |
 
-### 6. Run
+## Deployment
 
-**Live pipeline** (fetches jobs, evaluates, drafts, notifies):
+### Cloud Run (recommended)
+
+The app runs as a long-lived Cloud Run service with APScheduler handling cron schedules internally. A health check endpoint on `/` keeps the container alive.
 
 ```bash
-./test.sh
-# or explicitly:
-./test.sh --live
+gcloud run deploy upwork-workflow \
+  --source . \
+  --region us-central1 \
+  --min-instances 1 \
+  --max-instances 1 \
+  --timeout 300 \
+  --set-env-vars "SCHEDULE_HOUR=9"
 ```
 
-**Test Slack webhooks** (sends test notifications to all 5 channels):
+The container starts, runs an initial job discovery, then APScheduler fires pipelines on schedule:
+
+| Pipeline | Schedule | Upwork API calls/run |
+|----------|----------|---------------------|
+| Job discovery | Daily at `SCHEDULE_HOUR` | ~50 (8 searches + enrichment) |
+| Contract sync | Every 4 hours | ~5 |
+| Offer check | Every 2 hours | ~2 |
+| Message sync | Every 30 minutes | ~3 |
+
+With these defaults, daily Upwork API usage is roughly **~200 requests** — well within the 4,000 RPD limit.
+
+### Local / Manual
 
 ```bash
+# Run the full service with scheduler
+python main.py
+
+# One-off job discovery
+./test.sh --live
+
+# Test Slack webhooks
 ./test.sh --test-slack
 ```
 
-**Scheduled execution** (e.g., every 2 hours via cron):
+### Cron (alternative to Cloud Run)
 
 ```bash
 0 */2 * * * cd /path/to/project && ./test.sh --live >> /var/log/upwork.log 2>&1
