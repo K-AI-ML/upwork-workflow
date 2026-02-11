@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -23,6 +24,17 @@ from config import Settings
 from log import get_logger
 
 log = get_logger(__name__)
+
+
+def _parse_retry_delay(error_str: str, default: float = 60.0) -> float:
+    """Extract retryDelay seconds from a Gemini 429 error message."""
+    m = re.search(r"(?:retry\s+in\s+|retryDelay['\"]?\s*:\s*['\"]?)(\d+(?:\.\d+)?)\s*s", error_str)
+    if m:
+        return float(m.group(1)) + 1.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*ms", error_str)
+    if m:
+        return float(m.group(1)) / 1000.0 + 1.0
+    return default
 
 _DRAFT_SYSTEM_PROMPT = """\
 <role>
@@ -156,35 +168,52 @@ class ProposalDrafter:
             evaluation = evaluations[upwork_id]
             prompt = _build_draft_prompt(job, profile, evaluation)
 
-            try:
-                response = await asyncio.to_thread(
-                    self._client.models.generate_content,
-                    model=self._model,
-                    contents=[{"parts": [{"text": prompt}], "role": "user"}],
-                    config={
-                        "system_instruction": {"parts": [{"text": _DRAFT_SYSTEM_PROMPT}]},
-                        "response_mime_type": "application/json",
-                        "response_schema": schema,
-                        "temperature": self._temperature,
-                    },
-                )
+            for attempt in range(3):
+                try:
+                    response = await asyncio.to_thread(
+                        self._client.models.generate_content,
+                        model=self._model,
+                        contents=[{"parts": [{"text": prompt}], "role": "user"}],
+                        config={
+                            "system_instruction": {"parts": [{"text": _DRAFT_SYSTEM_PROMPT}]},
+                            "response_mime_type": "application/json",
+                            "response_schema": schema,
+                            "temperature": self._temperature,
+                        },
+                    )
 
-                raw_text = response.text
-                draft = ProposalDraft.model_validate_json(raw_text)
-                results[upwork_id] = draft
+                    raw_text = response.text
+                    draft = ProposalDraft.model_validate_json(raw_text)
+                    results[upwork_id] = draft
 
-                log.info(
-                    "realtime_draft_result",
-                    progress=f"{i+1}/{total}",
-                    upwork_id=upwork_id,
-                    rate=draft.proposed_rate,
-                    title=job.get("title", "")[:60],
-                )
+                    log.info(
+                        "realtime_draft_result",
+                        progress=f"{i+1}/{total}",
+                        upwork_id=upwork_id,
+                        rate=draft.proposed_rate,
+                        title=job.get("title", "")[:60],
+                    )
+                    break  # success
 
-            except (ValidationError, json.JSONDecodeError) as exc:
-                log.error("realtime_draft_parse_failed", upwork_id=upwork_id, error=str(exc))
-            except Exception as exc:
-                log.error("realtime_draft_request_failed", upwork_id=upwork_id, error=str(exc))
+                except (ValidationError, json.JSONDecodeError) as exc:
+                    log.error("realtime_draft_parse_failed", upwork_id=upwork_id, error=str(exc))
+                    break  # don't retry parse errors
+
+                except Exception as exc:
+                    err_str = str(exc)
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        wait = _parse_retry_delay(err_str)
+                        log.warning(
+                            "realtime_draft_rate_limited",
+                            upwork_id=upwork_id,
+                            attempt=attempt + 1,
+                            wait_seconds=wait,
+                        )
+                        await asyncio.sleep(wait)
+                        continue  # retry
+                    else:
+                        log.error("realtime_draft_request_failed", upwork_id=upwork_id, error=err_str)
+                        break
 
             if i < total - 1:
                 await asyncio.sleep(delay)

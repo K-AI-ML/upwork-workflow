@@ -2,11 +2,13 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY pyproject.toml .
-RUN pip install --no-cache-dir .
-
+# Copy everything first
 COPY . .
 
+# Install the package
+RUN pip install --no-cache-dir .
+
+# Run as non-root
 RUN useradd -m appuser
 USER appuser
 

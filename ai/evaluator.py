@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -29,6 +30,29 @@ from config import Settings
 from log import get_logger
 
 log = get_logger(__name__)
+
+
+def _parse_retry_delay(error_str: str, default: float = 60.0) -> float:
+    """Extract retryDelay seconds from a Gemini 429 error message.
+
+    Looks for patterns like:
+      - 'retryDelay': '46s'
+      - 'retryDelay': '796.621253ms'
+      - 'Please retry in 46.902991399s.'
+    Returns the delay in seconds, or *default* if not found.
+    """
+    # Match "retry in Xs" or "retryDelay: 'Xs'"
+    m = re.search(r"(?:retry\s+in\s+|retryDelay['\"]?\s*:\s*['\"]?)(\d+(?:\.\d+)?)\s*s", error_str)
+    if m:
+        return float(m.group(1)) + 1.0  # +1s buffer
+
+    # Match milliseconds
+    m = re.search(r"(\d+(?:\.\d+)?)\s*ms", error_str)
+    if m:
+        return float(m.group(1)) / 1000.0 + 1.0
+
+    return default
+
 
 # ── System prompt ────────────────────────────────────────────────────────
 
@@ -157,7 +181,12 @@ class JobEvaluator:
         jobs: list[dict[str, Any]],
         profile: dict[str, Any],
     ) -> dict[str, JobEvaluation]:
-        """Send one request per job, rate-limited to stay within free-tier RPM."""
+        """Send one request per job, rate-limited to stay within free-tier RPM.
+
+        On 429 (quota exhausted), parses the retryDelay from the response
+        and waits before retrying.  Gives up after 3 consecutive 429s on
+        the same job.
+        """
         total = len(jobs)
         eta_minutes = round(total * 60.0 / self._rpm / 60.0, 1)
         log.info("realtime_eval_start", job_count=total, rpm=self._rpm, eta_minutes=eta_minutes)
@@ -169,35 +198,53 @@ class JobEvaluator:
         for i, job in enumerate(jobs):
             upwork_id = job.get("upwork_id", f"unknown-{i}")
 
-            try:
-                response = await asyncio.to_thread(
-                    self._client.models.generate_content,
-                    model=self._model,
-                    contents=[{"parts": [{"text": _build_eval_prompt(job, profile)}], "role": "user"}],
-                    config={
-                        "system_instruction": {"parts": [{"text": _EVAL_SYSTEM_PROMPT}]},
-                        "response_mime_type": "application/json",
-                        "response_schema": schema,
-                        "temperature": self._temperature,
-                    },
-                )
+            # Retry loop for 429s
+            for attempt in range(3):
+                try:
+                    response = await asyncio.to_thread(
+                        self._client.models.generate_content,
+                        model=self._model,
+                        contents=[{"parts": [{"text": _build_eval_prompt(job, profile)}], "role": "user"}],
+                        config={
+                            "system_instruction": {"parts": [{"text": _EVAL_SYSTEM_PROMPT}]},
+                            "response_mime_type": "application/json",
+                            "response_schema": schema,
+                            "temperature": self._temperature,
+                        },
+                    )
 
-                raw_text = response.text
-                evaluation = JobEvaluation.model_validate_json(raw_text)
-                results[upwork_id] = evaluation
+                    raw_text = response.text
+                    evaluation = JobEvaluation.model_validate_json(raw_text)
+                    results[upwork_id] = evaluation
 
-                log.info(
-                    "realtime_eval_result",
-                    progress=f"{i+1}/{total}",
-                    upwork_id=upwork_id,
-                    is_match=evaluation.is_match,
-                    title=job.get("title", "")[:60],
-                )
+                    log.info(
+                        "realtime_eval_result",
+                        progress=f"{i+1}/{total}",
+                        upwork_id=upwork_id,
+                        is_match=evaluation.is_match,
+                        title=job.get("title", "")[:60],
+                    )
+                    break  # success
 
-            except (ValidationError, json.JSONDecodeError) as exc:
-                log.error("realtime_eval_parse_failed", upwork_id=upwork_id, error=str(exc))
-            except Exception as exc:
-                log.error("realtime_eval_request_failed", upwork_id=upwork_id, error=str(exc))
+                except (ValidationError, json.JSONDecodeError) as exc:
+                    log.error("realtime_eval_parse_failed", upwork_id=upwork_id, error=str(exc))
+                    break  # don't retry parse errors
+
+                except Exception as exc:
+                    err_str = str(exc)
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        wait = _parse_retry_delay(err_str)
+                        log.warning(
+                            "realtime_eval_rate_limited",
+                            upwork_id=upwork_id,
+                            attempt=attempt + 1,
+                            wait_seconds=wait,
+                        )
+                        await asyncio.sleep(wait)
+                        continue  # retry
+                    else:
+                        log.error("realtime_eval_request_failed", upwork_id=upwork_id, error=err_str)
+                        break  # don't retry other errors
 
             # Rate limit: wait between requests (skip after last)
             if i < total - 1:

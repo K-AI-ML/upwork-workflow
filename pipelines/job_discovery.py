@@ -161,12 +161,7 @@ async def run_job_discovery(
 
             if ev is None:
                 log.warning("pipeline_eval_missing", upwork_id=uid)
-                await repo.update_job_evaluation(
-                    job_id=jm.id,
-                    is_match=False,
-                    evaluation={"error": "batch evaluation missing"},
-                    status="skipped",
-                )
+                # Leave status="new" so the job is retried on the next run.
                 stats["errors"] += 1
                 continue
 
@@ -189,6 +184,37 @@ async def run_job_discovery(
 
     if not matched_job_dicts:
         log.info("pipeline_no_matches")
+    
+    # ── Step 5b: Recover matched jobs from previous runs that lack drafts ─
+    async with db.session() as session:
+        repo = Repository(session)
+        prev_matched = await repo.get_jobs_by_status("matched")
+    
+    for jm in prev_matched:
+        uid = jm.upwork_id
+        if uid in model_by_uid:
+            continue  # already in this run's batch
+        # Check if proposal already exists
+        async with db.session() as session:
+            repo = Repository(session)
+            existing = await repo.get_proposal_by_job(jm.id)
+        if existing:
+            continue  # already drafted
+        
+        jd = _job_model_to_dict(jm)
+        matched_job_dicts.append(jd)
+        model_by_uid[uid] = jm
+        # Reconstruct evaluation from stored data
+        if jm.evaluation:
+            try:
+                evaluations[uid] = JobEvaluation.model_validate(jm.evaluation)
+            except Exception:
+                log.warning("pipeline_eval_reconstruct_failed", upwork_id=uid)
+                continue
+        log.info("pipeline_recovered_undrafted_match", upwork_id=uid)
+
+    if not matched_job_dicts:
+        log.info("pipeline_no_matches_to_draft")
         return stats
 
     # ── Step 6: BATCH draft proposals for matched jobs ───────────────────
