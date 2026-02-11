@@ -1,59 +1,69 @@
-<!-- README.md -->
 # Upwork Workflow Automation
 
-**Python microservice** — Slack integration & AI-powered proposal drafting.
-
-Automates the Upwork freelancing workflow: discovers jobs, evaluates alignment using Google Gemini (Batch API), drafts tailored proposals, and surfaces everything through Slack.
+**Python microservice** that automates the Upwork freelancing workflow: discovers jobs via GraphQL API, evaluates alignment using Google Gemma/Gemini AI, drafts tailored proposals, and delivers everything through Slack notifications.
 
 ## Architecture
 
 ```
-Scheduler (daily @ configured hour)
+Scheduler / cron / manual run
     ↓
-Upwork GraphQL API  →  Fetch Job Postings
+Upwork GraphQL API  →  Fetch job postings (10 per keyword)
     ↓
-PostgreSQL (Supabase)  →  Deduplicate (skip seen jobs)
+PostgreSQL (Supabase)  →  Deduplicate + recover pending jobs
     ↓
-Gemini Batch API  →  Evaluate alignment (binary match) + Draft proposals
+Gemma 3 27B / Gemini  →  Evaluate alignment (binary is_match)
     ↓
-PostgreSQL (Supabase)  →  Store matched jobs + proposals
+PostgreSQL (Supabase)  →  Store evaluations
     ↓
-Slack Incoming Webhook  →  Notify with job details + draft proposal
+Gemma 3 27B / Gemini  →  Draft proposals for matched jobs
+    ↓
+PostgreSQL (Supabase)  →  Store proposals
+    ↓
+Slack Webhooks  →  Notify with job details + draft proposal
 ```
 
 ## Project Structure
 
 ```
-app/
-  main.py                  # Entry point, scheduler setup
-  config.py                # Environment variables, settings
-  logging.py               # Structured logging (structlog)
-  upwork/
-    client.py              # OAuth2 + GraphQL client wrapper
-    queries.py             # GraphQL query definitions
-    jobs.py                # Job fetching + Common Entities
-    proposals.py           # Proposal submission
-    contracts.py           # Contract monitoring
-    messages.py            # Message polling
-    workdiary.py           # Work diary tracking
-  ai/
-    __init__.py            # Pydantic schemas (JobEvaluation, ProposalDraft)
-    evaluator.py           # Gemini batch job evaluation
-    drafter.py             # Gemini batch proposal drafting
-    rate_limiter.py        # Batch API rate limit enforcement
-    schemas.py             # Schema re-exports
-  db/
-    client.py              # Async SQLAlchemy engine + session factory
-    models.py              # ORM models (Job, Proposal, Contract, Message)
-    repository.py          # CRUD operations with deduplication
-    migrate.py             # Table creation script
-  slack/
-    notifier.py            # Incoming webhook via slack_sdk
-    formatters.py          # Block Kit message formatting
-  pipelines/
-    job_discovery.py       # Main daily pipeline orchestrator
-    contract_sync.py       # Contract + work diary sync
-    message_sync.py        # Message polling pipeline
+├── config.py                # Pydantic settings from .env
+├── log.py                   # Structured logging (structlog)
+├── main.py                  # Entry point, scheduler setup
+├── test.sh                  # Live pipeline + Slack webhook testing
+├── setup_oauth.sh           # Upwork OAuth2 token setup
+├── schema.sql               # Database schema reference
+├── pyproject.toml            # Dependencies
+├── Dockerfile
+│
+├── upwork/
+│   ├── client.py            # OAuth2 + GraphQL client
+│   ├── queries.py           # GraphQL query definitions
+│   ├── jobs.py              # Job fetching across search keywords
+│   ├── proposals.py         # Proposal submission
+│   ├── contracts.py         # Contract monitoring
+│   ├── messages.py          # Message polling
+│   └── workdiary.py         # Work diary tracking
+│
+├── ai/
+│   ├── __init__.py          # Pydantic schemas (JobEvaluation, ProposalDraft)
+│   ├── evaluator.py         # Job evaluation (Gemma/Gemini, batch + realtime)
+│   ├── drafter.py           # Proposal drafting (Gemma/Gemini, batch + realtime)
+│   ├── rate_limiter.py      # Batch API rate limit enforcement
+│   └── schemas.py           # Schema re-exports
+│
+├── db/
+│   ├── client.py            # Async SQLAlchemy engine + session factory
+│   ├── models.py            # ORM models (Job, Proposal, Contract, Message)
+│   ├── repository.py        # CRUD with deduplication + status queries
+│   └── migrate.py           # Table creation script
+│
+├── slack/
+│   ├── notifier.py          # Incoming webhook via slack_sdk
+│   └── formatters.py        # Block Kit message formatting
+│
+└── pipelines/
+    ├── job_discovery.py     # Main pipeline orchestrator
+    ├── contract_sync.py     # Contract + work diary sync
+    └── message_sync.py      # Message polling pipeline
 ```
 
 ## Setup
@@ -61,9 +71,9 @@ app/
 ### 1. Prerequisites
 
 - Python 3.11+
-- PostgreSQL database (Supabase free tier works)
-- Upwork API key (Desktop project, OAuth 2.0)
-- Google Gemini API key
+- PostgreSQL database (Supabase free tier works — use Session pooler on port 5432 for IPv4)
+- Upwork API credentials (OAuth 2.0 Desktop app)
+- Google AI Studio API key (free tier)
 - Slack workspace with incoming webhooks
 
 ### 2. Install
@@ -72,61 +82,116 @@ app/
 pip install -e .
 ```
 
-### 3. Configure
+### 3. Upwork OAuth Setup
+
+```bash
+chmod +x setup_oauth.sh
+./setup_oauth.sh
+```
+
+Follow the prompts to authorize your Upwork app and obtain OAuth tokens. The script writes `UPWORK_ACCESS_TOKEN` and `UPWORK_REFRESH_TOKEN` to your `.env`.
+
+### 4. Configure
 
 ```bash
 cp .env.example .env
-# Edit .env with your credentials and profile
+# Fill in credentials, profile, and webhook URLs
 ```
 
-The freelancer profile is defined in `.env` — it is embedded directly into the Gemini prompt for evaluation. No database or Upwork profile fetch required.
-
-### 4. Create Database Tables
+**Important for `.env` values with special characters:** wrap in single quotes:
 
 ```bash
-python -m app.db.migrate
+PROFILE_SKILLS='["Python", "Machine Learning", "NLP"]'
+PROFILE_BIO='Your bio with (parentheses) and special chars...'
+PROFILE_SEARCH_KEYWORDS='["NLP engineer", "AI developer"]'
 ```
 
-### 5. Set Up Slack Incoming Webhooks
+The freelancer profile is defined in `.env` and embedded directly into the AI prompt for evaluation. No database or Upwork profile fetch required.
 
-Create 5 incoming webhooks in your Slack app, one per channel:
+### 5. Slack Webhooks
 
-| Webhook | Channel |
-|---------|---------|
-| Job Match | #upwork-matches |
-| New Message | #upwork-messages |
-| Contract Update | #upwork-contracts |
-| Offer Received | #upwork-offers |
-| Work Diary | #upwork-activity |
+Create 5 incoming webhooks in your Slack app:
+
+| Webhook Env Var | Channel Purpose |
+|-----------------|-----------------|
+| `SLACK_WEBHOOK_JOBS` | Job matches with cover letters |
+| `SLACK_WEBHOOK_MESSAGES` | New client messages |
+| `SLACK_WEBHOOK_CONTRACTS` | Contract status updates |
+| `SLACK_WEBHOOK_OFFERS` | Offers received |
+| `SLACK_WEBHOOK_ACTIVITY` | Work diary summaries |
 
 ### 6. Run
 
-```bash
-python -m app.main
-```
-
-Or with Docker:
+**Live pipeline** (fetches jobs, evaluates, drafts, notifies):
 
 ```bash
-docker build -t myapp .
-docker run --env-file .env myapp
+./test.sh
+# or explicitly:
+./test.sh --live
 ```
 
-## Schedules
+**Test Slack webhooks** (sends test notifications to all 5 channels):
 
-| Pipeline | Frequency | Purpose |
-|----------|-----------|---------|
-| Job Discovery | Daily at configured hour | Fetch, evaluate, draft, notify |
-| Contract Sync | Every 4 hours | Sync contract status changes |
-| Offer Check | Every 2 hours | Detect new offers |
-| Message Sync | Every 30 minutes | Poll for new messages |
+```bash
+./test.sh --test-slack
+```
+
+**Scheduled execution** (e.g., every 2 hours via cron):
+
+```bash
+0 */2 * * * cd /path/to/project && ./test.sh --live >> /var/log/upwork.log 2>&1
+```
+
+## AI Model Configuration
+
+### Default: Gemma 3 27B (free tier)
+
+The default model is `gemma-3-27b-it`, which has generous free tier limits:
+
+| Metric | Limit |
+|--------|-------|
+| RPM | 30 |
+| TPM | 15K |
+| RPD | 14,400 |
+
+This comfortably handles hundreds of evaluations per run.
+
+```env
+GEMINI_MODEL=gemma-3-27b-it
+GEMINI_RPM=29
+GEMINI_USE_BATCH=false
+```
+
+### Alternative: Gemini 2.5 Flash-Lite (paid tier recommended)
+
+If you enable billing (Tier 1), `gemini-2.5-flash-lite` offers native structured output and Batch API access (50% cost reduction). Free tier limits are too restrictive (20 RPD).
+
+```env
+GEMINI_MODEL=gemini-2.5-flash-lite
+GEMINI_RPM=14
+GEMINI_USE_BATCH=true   # Tier 1+ only
+```
+
+Tier 1 Flash-Lite pricing: ~$0.10/M input tokens, ~$0.40/M output. A typical run of 50 evaluations + 5 drafts costs ~$0.01-0.02.
+
+## Pipeline Resilience
+
+The pipeline recovers gracefully from failures. If a run is interrupted (rate limits, outage, partial failure), the next run automatically picks up where it left off — unevaluated jobs, undrafted matches, and rate-limited requests are all retried automatically. Running the pipeline multiple times is safe; all operations are idempotent.
+
+## Upwork API
+
+OAuth tokens from `setup_oauth.sh` are valid for 24 hours. The client handles token refresh automatically.
+
+## Database
+
+Uses Supabase PostgreSQL with async SQLAlchemy (psycopg3). Connect via Session pooler on port 5432 for IPv4 compatibility.
+
+All failure states are handled programmatically — no manual database intervention is needed during normal operation.
 
 ## Key Design Decisions
 
-- **Gemini Batch API**: All evaluations and drafts submitted as batches at 50% cost
-- **Binary match flag**: `is_match` decided by LLM based on profile features in prompt
+- **Gemma 3 27B default**: 14,400 RPD free tier vs Gemini Flash-Lite's 20 RPD — no billing required
+- **Dual model support**: Swap between Gemma and Gemini models via config
 - **Profile from config**: Freelancer profile lives in `.env`, not in the database
+- **Recovery-first pipeline**: Every failure mode leaves data in a retryable state
 - **Async throughout**: All I/O uses `httpx` + `asyncio` + SQLAlchemy async
-- **slack_sdk**: Official `AsyncWebhookClient` with Block Kit messages
-- **Batch rate limiting**: Concurrent jobs and enqueued token budget enforced client-side
-- **Idempotent pipelines**: Jobs deduplicated by `upwork_id`, proposals by `job_id`

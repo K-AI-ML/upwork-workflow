@@ -12,7 +12,7 @@ from typing import Any
 
 from log import get_logger
 from upwork.client import UpworkClient
-from upwork.queries import ONTOLOGY_CATEGORIES, ONTOLOGY_SKILLS, SEARCH_JOBS
+from upwork.queries import JOB_CONTENTS, ONTOLOGY_CATEGORIES, ONTOLOGY_SKILLS, SEARCH_JOBS
 
 log = get_logger(__name__)
 
@@ -40,8 +40,10 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
             "max": node.get("hourlyBudgetMax", {}).get("rawValue") if node.get("hourlyBudgetMax") else None,
         }
 
+    ct = node.get("ciphertext")
     return {
         "upwork_id": str(node["id"]),
+        "job_url": f"https://www.upwork.com/jobs/~{ct}" if ct else None,
         "title": node.get("title", ""),
         "description": node.get("description", ""),
         "skills": [
@@ -124,7 +126,45 @@ async def fetch_jobs(
             unique_jobs.append(job)
 
     log.info("upwork_jobs_fetched_total", total=len(unique_jobs))
-    return unique_jobs
+
+    # ── Enrich with ciphertext for Upwork job URLs ───────────────────────
+    has_url = [job for job in unique_jobs if job.get("job_url")]
+    missing_url = [job for job in unique_jobs if not job.get("job_url")]
+    log.info("upwork_job_urls", from_search=len(has_url), missing=len(missing_url))
+    if missing_url:
+        job_ids = [job["upwork_id"] for job in missing_url]
+        try:
+            contents_data = await client.execute(
+                JOB_CONTENTS, {"ids": job_ids}
+            )
+            contents = contents_data.get("marketplaceJobPostingsContents") or []
+            cipher_map = {
+                str(c["id"]): c.get("ciphertext")
+                for c in contents if c.get("ciphertext")
+            }
+            for job in missing_url:
+                ct = cipher_map.get(job["upwork_id"])
+                if ct:
+                    job["job_url"] = f"https://www.upwork.com/jobs/~{ct}"
+            log.info("upwork_ciphertexts_fetched", resolved=len(cipher_map), total=len(job_ids))
+        except Exception:
+            log.warning("upwork_ciphertexts_fetch_failed", exc_info=True)
+            # Non-fatal: URLs will be missing but pipeline continues
+
+    # Filter out jobs from blocked client locations
+    blocked_countries = {"Israel"}
+    filtered_jobs = [
+        job for job in unique_jobs
+        if (job.get("client_info", {}).get("country") or "") not in blocked_countries
+    ]
+    if len(filtered_jobs) < len(unique_jobs):
+        log.info(
+            "upwork_jobs_filtered_by_location",
+            removed=len(unique_jobs) - len(filtered_jobs),
+            remaining=len(filtered_jobs),
+        )
+
+    return filtered_jobs
 
 
 async def fetch_categories(client: UpworkClient) -> list[dict[str, Any]]:

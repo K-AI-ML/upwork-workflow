@@ -19,6 +19,7 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
         edges {
             node {
                 id
+                ciphertext
                 title
                 description
                 amount {
@@ -55,6 +56,17 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 }
             }
         }
+    }
+}
+"""
+
+# ── Job Content Details (ciphertext for URLs) ─────────────────────────
+
+JOB_CONTENTS = """
+query JobContents($ids: [ID!]!) {
+    marketplaceJobPostingsContents(ids: $ids) {
+        id
+        ciphertext
     }
 }
 """

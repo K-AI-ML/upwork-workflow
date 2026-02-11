@@ -44,7 +44,14 @@ class Repository:
         if not jobs_data:
             return []
 
-        stmt = pg_insert(Job).values(jobs_data)
+        # Strip transient fields that aren't DB columns
+        _db_columns = {c.name for c in Job.__table__.columns}
+        db_jobs = [
+            {k: v for k, v in job.items() if k in _db_columns}
+            for job in jobs_data
+        ]
+
+        stmt = pg_insert(Job).values(db_jobs)
         stmt = stmt.on_conflict_do_nothing(index_elements=["upwork_id"])
         stmt = stmt.returning(Job.__table__.c.id, Job.__table__.c.upwork_id)
         result = await self._session.execute(stmt)

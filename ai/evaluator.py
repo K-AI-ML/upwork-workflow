@@ -54,6 +54,19 @@ def _parse_retry_delay(error_str: str, default: float = 60.0) -> float:
     return default
 
 
+def _extract_json(text: str) -> str:
+    """Extract JSON from text that may be wrapped in markdown code fences."""
+    # Try to find ```json ... ``` block
+    m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", text, re.DOTALL)
+    if m:
+        return m.group(1).strip()
+    # Try to find raw JSON object
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    if m:
+        return m.group(0).strip()
+    return text.strip()
+
+
 # ── System prompt ────────────────────────────────────────────────────────
 
 _EVAL_SYSTEM_PROMPT = """\
@@ -85,7 +98,15 @@ that decides whether an Upwork job posting is a strong fit for a freelancer.
 </constraints>
 
 <output_format>
-Respond ONLY with valid JSON matching the provided schema.  No preamble.
+Respond ONLY with valid JSON matching the provided schema.  No preamble, no markdown fences.
+The JSON object must have these exact fields:
+{{
+  "is_match": true or false,
+  "reasoning": "string explaining your decision",
+  "matched_skills": ["list", "of", "matched", "skills"],
+  "missing_skills": ["list", "of", "missing", "skills"],
+  "suggested_rate": 50.0
+}}
 </output_format>
 """
 
@@ -139,9 +160,10 @@ class BatchEvaluationError(Exception):
 
 class JobEvaluator:
     """
-    Evaluates job postings against a user profile using Gemini.
+    Evaluates job postings against a user profile using Gemini/Gemma.
 
     Supports batch mode (Tier 1+) and real-time sequential mode (free tier).
+    Gemma models don't support response_schema, so we prompt for JSON and parse.
     """
 
     def __init__(self, settings: Settings, rate_limiter: BatchRateLimiter) -> None:
@@ -151,6 +173,7 @@ class JobEvaluator:
         self._limiter = rate_limiter
         self._use_batch = settings.gemini_use_batch
         self._rpm = settings.gemini_rpm
+        self._is_gemma = "gemma" in settings.gemini_model.lower()
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -201,19 +224,31 @@ class JobEvaluator:
             # Retry loop for 429s
             for attempt in range(3):
                 try:
+                    config: dict[str, Any] = {
+                        "temperature": self._temperature,
+                    }
+                    # Gemini models support native structured output;
+                    # Gemma models need prompt-based JSON.
+                    if not self._is_gemma:
+                        config["system_instruction"] = {"parts": [{"text": _EVAL_SYSTEM_PROMPT}]}
+                        config["response_mime_type"] = "application/json"
+                        config["response_schema"] = schema
+
+                    prompt_text = _build_eval_prompt(job, profile)
+                    if self._is_gemma:
+                        # Prepend system prompt into user message for Gemma
+                        prompt_text = _EVAL_SYSTEM_PROMPT + "\n\n" + prompt_text
+
                     response = await asyncio.to_thread(
                         self._client.models.generate_content,
                         model=self._model,
-                        contents=[{"parts": [{"text": _build_eval_prompt(job, profile)}], "role": "user"}],
-                        config={
-                            "system_instruction": {"parts": [{"text": _EVAL_SYSTEM_PROMPT}]},
-                            "response_mime_type": "application/json",
-                            "response_schema": schema,
-                            "temperature": self._temperature,
-                        },
+                        contents=[{"parts": [{"text": prompt_text}], "role": "user"}],
+                        config=config,
                     )
 
                     raw_text = response.text
+                    if self._is_gemma:
+                        raw_text = _extract_json(raw_text)
                     evaluation = JobEvaluation.model_validate_json(raw_text)
                     results[upwork_id] = evaluation
 
@@ -236,6 +271,16 @@ class JobEvaluator:
                         wait = _parse_retry_delay(err_str)
                         log.warning(
                             "realtime_eval_rate_limited",
+                            upwork_id=upwork_id,
+                            attempt=attempt + 1,
+                            wait_seconds=wait,
+                        )
+                        await asyncio.sleep(wait)
+                        continue  # retry
+                    elif "503" in err_str or "UNAVAILABLE" in err_str:
+                        wait = 5.0 * (attempt + 1)  # 5s, 10s, 15s backoff
+                        log.warning(
+                            "realtime_eval_unavailable",
                             upwork_id=upwork_id,
                             attempt=attempt + 1,
                             wait_seconds=wait,

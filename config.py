@@ -76,17 +76,18 @@ class Settings(BaseSettings):
     upwork_token_url: str = "https://www.upwork.com/api/v3/oauth2/token"
     upwork_rate_limit_rpm: int = 300
 
-    # --- Gemini model config (Section 4.3) ---
-    # Default model: gemini-2.5-flash-lite (free tier, best throughput)
-    gemini_model: str = "gemini-2.5-flash-lite"
+    # --- AI model config ---
+    # Default model: gemma-3-27b-it (free tier, 14.4K RPD, 30 RPM)
+    # Alternative: gemini-2.5-flash-lite (free tier, 20 RPD, 10 RPM)
+    gemini_model: str = "gemma-3-27b-it"
     gemini_temperature: float = 1.0
     gemini_use_batch: bool = Field(
         default=False,
         description="Use Batch API (50% cheaper, needs Tier 1+). False = real-time sequential.",
     )
     gemini_rpm: int = Field(
-        default=14,
-        description="Real-time requests per minute (free tier flash-lite: 15 RPM, leave 1 headroom).",
+        default=29,
+        description="Real-time requests per minute (Gemma 3 27B free tier: 30 RPM).",
     )
 
     # --- Gemini Batch API rate limits (separate from standard API) ---
@@ -113,7 +114,7 @@ class Settings(BaseSettings):
         description='JSON array of job categories, e.g. \'["Web Development", "Backend"]\'',
     )
     profile_hourly_rate: float = Field(
-        default=50.0,
+        default=40.0,
         ge=0,
         description="Desired hourly rate in USD",
     )

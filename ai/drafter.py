@@ -36,6 +36,17 @@ def _parse_retry_delay(error_str: str, default: float = 60.0) -> float:
         return float(m.group(1)) / 1000.0 + 1.0
     return default
 
+def _extract_json(text: str) -> str:
+    """Extract JSON from text that may be wrapped in markdown code fences."""
+    m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", text, re.DOTALL)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    if m:
+        return m.group(0).strip()
+    return text.strip()
+
+
 _DRAFT_SYSTEM_PROMPT = """\
 <role>
 You are a Proposal Drafter — a skilled copywriter that creates
@@ -53,7 +64,14 @@ compelling, professional Upwork proposals tailored to specific job postings.
 </constraints>
 
 <output_format>
-Respond ONLY with valid JSON matching the provided schema.  No preamble.
+Respond ONLY with valid JSON matching the provided schema.  No preamble, no markdown fences.
+The JSON object must have these exact fields:
+{{
+  "cover_letter": "string, 150-300 words",
+  "proposed_rate": 50.0,
+  "key_selling_points": ["point1", "point2", "point3"],
+  "estimated_duration": "e.g. 2-4 weeks"
+}}
 </output_format>
 """
 
@@ -129,6 +147,7 @@ class ProposalDrafter:
         self._limiter = rate_limiter
         self._use_batch = settings.gemini_use_batch
         self._rpm = settings.gemini_rpm
+        self._is_gemma = "gemma" in settings.gemini_model.lower()
 
     async def draft_batch(
         self,
@@ -170,19 +189,27 @@ class ProposalDrafter:
 
             for attempt in range(3):
                 try:
+                    config: dict[str, Any] = {
+                        "temperature": self._temperature,
+                    }
+                    prompt_text = prompt
+                    if not self._is_gemma:
+                        config["system_instruction"] = {"parts": [{"text": _DRAFT_SYSTEM_PROMPT}]}
+                        config["response_mime_type"] = "application/json"
+                        config["response_schema"] = schema
+                    else:
+                        prompt_text = _DRAFT_SYSTEM_PROMPT + "\n\n" + prompt_text
+
                     response = await asyncio.to_thread(
                         self._client.models.generate_content,
                         model=self._model,
-                        contents=[{"parts": [{"text": prompt}], "role": "user"}],
-                        config={
-                            "system_instruction": {"parts": [{"text": _DRAFT_SYSTEM_PROMPT}]},
-                            "response_mime_type": "application/json",
-                            "response_schema": schema,
-                            "temperature": self._temperature,
-                        },
+                        contents=[{"parts": [{"text": prompt_text}], "role": "user"}],
+                        config=config,
                     )
 
                     raw_text = response.text
+                    if self._is_gemma:
+                        raw_text = _extract_json(raw_text)
                     draft = ProposalDraft.model_validate_json(raw_text)
                     results[upwork_id] = draft
 
@@ -205,6 +232,16 @@ class ProposalDrafter:
                         wait = _parse_retry_delay(err_str)
                         log.warning(
                             "realtime_draft_rate_limited",
+                            upwork_id=upwork_id,
+                            attempt=attempt + 1,
+                            wait_seconds=wait,
+                        )
+                        await asyncio.sleep(wait)
+                        continue  # retry
+                    elif "503" in err_str or "UNAVAILABLE" in err_str:
+                        wait = 5.0 * (attempt + 1)
+                        log.warning(
+                            "realtime_draft_unavailable",
                             upwork_id=upwork_id,
                             attempt=attempt + 1,
                             wait_seconds=wait,
