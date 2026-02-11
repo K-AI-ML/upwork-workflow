@@ -114,6 +114,9 @@ async def run_offer_check(
                     client_name=offer.get("client_name", "Unknown"),
                     job_title=offer.get("job_title", "Untitled"),
                     rate=offer.get("rate"),
+                    offer_url=offer.get("job_url", ""),
+                    engagement_type=offer.get("engagement_type"),
+                    created_at=offer.get("created_at"),
                 )
                 stats["notifications_sent"] += 1
             except Exception:

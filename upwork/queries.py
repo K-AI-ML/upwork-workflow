@@ -82,6 +82,56 @@ query JobDetail($id: ID!) {
     marketplaceJobPosting(id: $id) {
         id
         activityStat {
+            applicationsBidStats {
+                avgRateBid {
+                    rawValue
+                    currency
+                }
+                minRateBid {
+                    rawValue
+                    currency
+                }
+                maxRateBid {
+                    rawValue
+                    currency
+                }
+                avgInterviewedRateBid {
+                    rawValue
+                    currency
+                }
+            }
+            jobActivity {
+                lastClientActivity
+                invitesSent
+                totalInvitedToInterview
+                totalHired
+                totalUnansweredInvites
+                totalOffered
+                totalRecommended
+            }
+        }
+        clientCompanyPublic {
+            id
+            country {
+                name
+            }
+            state
+            city
+            timezone
+            paymentVerification {
+                status
+            }
+        }
+    }
+}
+"""
+
+# Fallback query without bid stats (if OAuth scope doesn't cover applicationsBidStats)
+JOB_DETAIL_BASIC = """
+query JobDetail($id: ID!) {
+    marketplaceJobPosting(id: $id) {
+        id
+        activityStat {
             jobActivity {
                 lastClientActivity
                 invitesSent
@@ -135,8 +185,11 @@ query OntologySkills($limit: Int, $offset: Int) {
 
 # ── Proposals (Section 3.3: submitProposal / vendorProposals) ────────────
 
-# Note: The actual submitProposal mutation schema may differ from what's
-# documented. This is the best approximation from the architecture + API docs.
+# WARNING: submitProposal is NOT listed in the Upwork GraphQL mutations docs.
+# The API docs mention "Submit Proposal (coming)" in permissions, indicating
+# this endpoint is not yet publicly available. Calling it will likely fail with
+# "Field 'submitProposal' doesn't exist on type 'Mutation'".
+# Kept here for future use if/when Upwork releases it.
 SUBMIT_PROPOSAL = """
 mutation SubmitProposal($input: SubmitProposalInput!) {
     submitProposal(input: $input) {
@@ -177,6 +230,7 @@ query VendorProposals($filter: VendorProposalFilter) {
 OFFERS_BY_ATTRIBUTE = """
 query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
     offersByAttribute(searchAttribute: $searchAttribute, id: $id) {
+        totalCount
         edges {
             node {
                 id
@@ -186,15 +240,18 @@ query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
                         rawValue
                         currency
                     }
+                    engagementType
                 }
                 jobPosting {
                     id
                     title
+                    ciphertext
                 }
                 client {
                     name
                 }
                 status
+                createdDateTime
             }
         }
     }
@@ -229,13 +286,20 @@ query ContractDetails($contractId: ID!) {
 # ── Messages (Section 3.3: messages) ────────────────────────────────────
 
 ROOM_LIST = """
-query RoomList($filter: RoomListFilter) {
+query RoomList($filter: RoomFilter) {
     roomList(filter: $filter) {
+        totalCount
         edges {
             node {
                 id
                 topic
+                roomType
+                roomName
+                favorite
+                contractId
+                offerIds
                 lastStory {
+                    id
                     message
                     createdDateTime
                     user {
@@ -293,8 +357,8 @@ query WorkDiaryCompany($companyId: ID!, $date: String!) {
 # ── Time Reports (Section 3.3: timesheets) ──────────────────────────────
 
 CONTRACT_TIME_REPORT = """
-query ContractTimeReport($contractId: ID!) {
-    contractTimeReport(contractId: $contractId) {
+query ContractTimeReport($filter: TimeReportFilter) {
+    contractTimeReport(filter: $filter) {
         edges {
             node {
                 dateWorkedOn

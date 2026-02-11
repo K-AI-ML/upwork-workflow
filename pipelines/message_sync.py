@@ -42,6 +42,18 @@ async def run_message_sync(
         stats["errors"] += 1
         return stats
 
+    # Build room metadata lookup for enriching notifications
+    room_meta = {}
+    for room in rooms:
+        rid = room.get("room_id")
+        if rid:
+            room_meta[rid] = {
+                "topic": room.get("topic"),
+                "room_name": room.get("room_name"),
+                "room_type": room.get("room_type"),
+                "contract_id": room.get("contract_id"),
+            }
+
     async with db.session() as session:
         repo = Repository(session)
 
@@ -75,10 +87,13 @@ async def run_message_sync(
         unnotified = await repo.get_unnotified_messages()
         for msg in unnotified:
             try:
+                meta = room_meta.get(msg.upwork_thread_id, {})
                 await notifier.notify_new_message(
                     sender=msg.sender or "Unknown",
                     content=msg.content or "",
                     thread_url=f"https://www.upwork.com/messages/rooms/{msg.upwork_thread_id}" if msg.upwork_thread_id else "",
+                    job_title=meta.get("topic") or meta.get("room_name"),
+                    sent_at=msg.sent_at,
                 )
                 await repo.mark_message_notified(msg.id)
                 stats["notifications_sent"] += 1

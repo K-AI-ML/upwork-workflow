@@ -64,6 +64,10 @@ class UpworkClient:
         # Simple in-memory rate limiter: track request timestamps
         self._request_times: list[float] = []
         self._rate_limit = settings.upwork_rate_limit_rpm
+        # Daily request counter (resets on new UTC day)
+        self._daily_request_count: int = 0
+        self._daily_request_date: str = ""
+        self._daily_request_limit: int = settings.upwork_rate_limit_rpd
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -122,7 +126,24 @@ class UpworkClient:
     # ── Rate Limiting ────────────────────────────────────────────────────
 
     async def _wait_for_rate_limit(self) -> None:
-        """Simple sliding-window rate limiter: 300 req/min."""
+        """Sliding-window RPM limiter + daily request cap."""
+        # Daily limit check
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if today != self._daily_request_date:
+            self._daily_request_count = 0
+            self._daily_request_date = today
+        if self._daily_request_count >= self._daily_request_limit:
+            log.error(
+                "upwork_daily_limit_reached",
+                count=self._daily_request_count,
+                limit=self._daily_request_limit,
+            )
+            raise UpworkRateLimitError(
+                f"Daily request limit reached: {self._daily_request_count}/{self._daily_request_limit}"
+            )
+        self._daily_request_count += 1
+
+        # Per-minute sliding window
         now = asyncio.get_event_loop().time()
         window_start = now - 60.0
 

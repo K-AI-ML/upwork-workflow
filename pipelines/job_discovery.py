@@ -55,6 +55,8 @@ def _job_model_to_dict(job: Job) -> dict[str, Any]:
         "category": job.category,
         "budget": job.budget,
         "client_info": job.client_info,
+        "job_url": job.job_url,
+        "total_applicants": job.total_applicants,
     }
 
 
@@ -109,9 +111,6 @@ async def run_job_discovery(
         return stats
 
     # ── Step 3: Deduplicate via Supabase ─────────────────────────────────
-    # Preserve job_url before upsert strips it (not a DB column)
-    url_map = {job["upwork_id"]: job.get("job_url") for job in raw_jobs if job.get("job_url")}
-
     async with db.session() as session:
         repo = Repository(session)
         new_jobs = await repo.upsert_jobs(raw_jobs)
@@ -138,10 +137,6 @@ async def run_job_discovery(
     # ── Step 4: BATCH evaluate all new jobs ──────────────────────────────
     # Build dicts and a lookup map for later DB writes
     job_dicts = [_job_model_to_dict(j) for j in all_new_jobs]
-    # Re-attach job_url (not stored in DB)
-    for jd in job_dicts:
-        if jd["upwork_id"] in url_map:
-            jd["job_url"] = url_map[jd["upwork_id"]]
     model_by_uid: dict[str, Job] = {j.upwork_id: j for j in all_new_jobs}
 
     try:

@@ -99,6 +99,16 @@ class Job(Base):
         default="new",
         doc="new / matched / proposed / skipped",
     )
+    job_url: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        doc="Direct Upwork job URL (from ciphertext)",
+    )
+    total_applicants: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        doc="Number of proposals at time of fetch",
+    )
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

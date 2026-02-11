@@ -198,9 +198,14 @@ class SlackNotifier:
         sender: str,
         content: str,
         thread_url: str = "",
+        job_title: str | None = None,
+        sent_at: str | None = None,
     ) -> bool:
         """Send a new message notification to #upwork-messages."""
-        payload = format_new_message(sender, content, thread_url)
+        payload = format_new_message(
+            sender, content, thread_url,
+            job_title=job_title, sent_at=sent_at,
+        )
         return await self._send("messages", payload, "new_message")
 
     async def notify_contract_update(
@@ -222,9 +227,15 @@ class SlackNotifier:
         job_title: str,
         rate: float | None = None,
         offer_url: str = "",
+        engagement_type: str | None = None,
+        created_at: str | None = None,
     ) -> bool:
         """Send an offer received notification to #upwork-offers."""
-        payload = format_offer_received(client_name, job_title, rate, offer_url)
+        payload = format_offer_received(
+            client_name, job_title, rate, offer_url,
+            engagement_type=engagement_type,
+            created_at=created_at,
+        )
         return await self._send("offers", payload, "offer_received")
 
     async def notify_work_diary(

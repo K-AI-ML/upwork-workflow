@@ -52,13 +52,20 @@ async def fetch_offers(
     offers = []
     for edge in edges:
         node = edge.get("node", {})
+        job_posting = node.get("jobPosting") or {}
+        ciphertext = job_posting.get("ciphertext")
+        job_url = f"https://www.upwork.com/jobs/{ciphertext}" if ciphertext else ""
+        terms = node.get("terms") or {}
         offers.append({
             "id": node.get("id"),
             "title": node.get("title"),
             "status": node.get("status"),
-            "job_title": node.get("jobPosting", {}).get("title"),
-            "client_name": node.get("client", {}).get("name"),
-            "rate": node.get("terms", {}).get("chargeRate", {}).get("rawValue"),
+            "created_at": node.get("createdDateTime"),
+            "job_title": job_posting.get("title"),
+            "job_url": job_url,
+            "client_name": (node.get("client") or {}).get("name"),
+            "rate": (terms.get("chargeRate") or {}).get("rawValue"),
+            "engagement_type": terms.get("engagementType"),
         })
 
     log.info("upwork_offers_fetched", count=len(offers))

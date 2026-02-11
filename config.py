@@ -13,7 +13,7 @@ Gemini rate limits are configured for the **free tier** of
 Gemini 2.5 Flash-Lite (as of the Dec 2025 update):
   - 15 RPM  (requests per minute)
   - 250,000 TPM  (tokens per minute, input)
-  - 1,000 RPD  (requests per day, resets midnight PT)
+  - 4,000 RPD  (requests per day)
 """
 
 from __future__ import annotations
@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     upwork_graphql_url: str = "https://api.upwork.com/graphql"
     upwork_token_url: str = "https://www.upwork.com/api/v3/oauth2/token"
     upwork_rate_limit_rpm: int = 300
+    upwork_rate_limit_rpd: int = 4000  # 4K requests/day limit
 
     # --- AI model config ---
     # Default model: gemma-3-27b-it (free tier, 14.4K RPD, 30 RPM)
@@ -114,7 +115,7 @@ class Settings(BaseSettings):
         description='JSON array of job categories, e.g. \'["Web Development", "Backend"]\'',
     )
     profile_hourly_rate: float = Field(
-        default=40.0,
+        default=50.0,
         ge=0,
         description="Desired hourly rate in USD",
     )

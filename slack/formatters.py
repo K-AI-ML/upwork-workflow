@@ -101,8 +101,10 @@ def format_job_match(
     # Payment verification
     pv = cd.get("payment_verified") or client.get("verification_status")
     if pv:
-        is_verified = "verified" in str(pv).lower()
-        client_parts.append(f"{'✅' if is_verified else '❌'} Payment {pv}")
+        pv_lower = str(pv).lower()
+        is_verified = pv_lower in ("verified", "active")
+        display_status = "VERIFIED" if is_verified else pv.upper()
+        client_parts.append(f"{'✅' if is_verified else '❌'} Payment {display_status}")
     # Rating
     feedback = client.get("total_feedback")
     if feedback:
@@ -125,13 +127,19 @@ def format_job_match(
         except (ValueError, TypeError):
             spent_str = f"${spent}"
         client_parts.append(f"💰 {spent_str} spent")
-    # Hires + jobs posted
+    # Hires + jobs posted + hire rate
     hires = client.get("total_hires")
-    if hires:
-        client_parts.append(f"👥 {hires} hires")
     posted = client.get("total_posted_jobs")
+    if hires is not None:
+        client_parts.append(f"👥 {hires} hires")
     if posted:
         client_parts.append(f"📋 {posted} jobs posted")
+    if hires is not None and posted:
+        try:
+            rate = int(hires) / int(posted) * 100
+            client_parts.append(f"📈 {rate:.0f}% hire rate")
+        except (ValueError, ZeroDivisionError):
+            pass
     # Location
     country = cd.get("country") or client.get("country")
     city = cd.get("city") or client.get("city")
@@ -159,7 +167,29 @@ def format_job_match(
     if activity.get("total_hired") is not None:
         activity_parts.append(f"✅ {activity['total_hired']} hired")
     if activity.get("last_client_activity"):
-        activity_parts.append(f"🕐 Last active: {activity['last_client_activity']}")
+        # Format as relative time
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(activity["last_client_activity"].replace("Z", "+00:00"))
+            now = datetime.now(timezone.utc)
+            delta = now - dt
+            if delta.days > 0:
+                time_str = f"{delta.days}d ago"
+            elif delta.seconds >= 3600:
+                time_str = f"{delta.seconds // 3600}h ago"
+            elif delta.seconds >= 60:
+                time_str = f"{delta.seconds // 60}m ago"
+            else:
+                time_str = "just now"
+            activity_parts.append(f"🕐 Last active: {time_str}")
+        except (ValueError, TypeError):
+            activity_parts.append(f"🕐 Last active: {activity['last_client_activity']}")
+    # Bid stats (available if OAuth scope includes 'Read marketplace Job Postings')
+    if activity.get("avg_bid"):
+        bid_str = f"💲 Avg bid: ${activity['avg_bid']}"
+        if activity.get("min_bid") and activity.get("max_bid"):
+            bid_str += f" (${activity['min_bid']}–${activity['max_bid']})"
+        activity_parts.append(bid_str)
     activity_summary = " · ".join(activity_parts) if activity_parts else ""
 
     # Budget
@@ -220,18 +250,41 @@ def format_new_message(
     sender: str,
     content: str,
     thread_url: str = "",
+    job_title: str | None = None,
+    sent_at: str | None = None,
 ) -> dict[str, Any]:
     """Format a new Upwork message notification."""
     sender = sender or "Unknown"
     content = (content or "")[:2000]
     fallback = f"New message from {sender}"
 
+    # Header
+    header = f"*💬 New Message from {sender}*"
+
     blocks: list[dict[str, Any]] = [
-        _section(f"*💬 New Upwork Message from {sender}*"),
-        _section(content),
+        _section(header),
     ]
+
+    # Job/room context
+    if job_title:
+        blocks.append(_context(f"📋 *Re:* {job_title}"))
+
+    # Message content
+    blocks.append(_section(content))
+
+    # Footer with timestamp and link
+    footer_parts = []
+    if sent_at:
+        try:
+            from datetime import datetime
+            dt = datetime.fromisoformat(sent_at.replace("Z", "+00:00"))
+            footer_parts.append(f"🕐 {dt.strftime('%b %d, %Y at %I:%M %p UTC')}")
+        except (ValueError, TypeError):
+            footer_parts.append(f"🕐 {sent_at}")
     if thread_url:
-        blocks.append(_context(f"<{thread_url}|View conversation on Upwork>"))
+        footer_parts.append(f"<{thread_url}|View conversation on Upwork>")
+    if footer_parts:
+        blocks.append(_context(" · ".join(footer_parts)))
 
     return {"text": fallback, "blocks": blocks}
 
@@ -268,6 +321,8 @@ def format_offer_received(
     job_title: str,
     rate: float | None = None,
     offer_url: str = "",
+    engagement_type: str | None = None,
+    created_at: str | None = None,
 ) -> dict[str, Any]:
     """Format an offer received notification."""
     client_name = client_name or "Unknown"
@@ -275,16 +330,34 @@ def format_offer_received(
     rate_str = f"${rate:.2f}/hr" if rate is not None else "N/A"
     fallback = f"New offer from {client_name} — {job_title}"
 
+    # Title with job link
+    title_display = f"<{offer_url}|{job_title}>" if offer_url else job_title
+
     blocks: list[dict[str, Any]] = [
         _section(f"*🎉 New Offer Received*"),
+        _section(f"*{title_display}*"),
         _fields([
             ("Client", client_name),
-            ("Job", job_title),
             ("Rate", rate_str),
         ]),
     ]
+
+    # Engagement type
+    if engagement_type:
+        engagement_label = engagement_type.replace("_", " ").title()
+        blocks.append(_context(f"⏱️ *Type:* {engagement_label}"))
+
+    # Timestamp
+    if created_at:
+        try:
+            from datetime import datetime
+            dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            blocks.append(_context(f"🕐 Received: {dt.strftime('%b %d, %Y at %I:%M %p UTC')}"))
+        except (ValueError, TypeError):
+            blocks.append(_context(f"🕐 Received: {created_at}"))
+
     if offer_url:
-        blocks.append(_context(f"<{offer_url}|View offer on Upwork>"))
+        blocks.append(_context(f"<{offer_url}|View job on Upwork>"))
 
     return {"text": fallback, "blocks": blocks}
 

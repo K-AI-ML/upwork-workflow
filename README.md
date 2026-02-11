@@ -178,6 +178,24 @@ Tier 1 Flash-Lite pricing: ~$0.10/M input tokens, ~$0.40/M output. A typical run
 
 The pipeline recovers gracefully from failures. If a run is interrupted (rate limits, outage, partial failure), the next run automatically picks up where it left off — unevaluated jobs, undrafted matches, and rate-limited requests are all retried automatically. Running the pipeline multiple times is safe; all operations are idempotent.
 
+### Rate Limiting
+
+**Upwork GraphQL API:**
+- Client-side RPM throttle — tracks request timestamps and sleeps when approaching the limit
+- Daily request cap (4,000 RPD) — hard stop to prevent exceeding Upwork's daily limit
+- HTTP 429 automatic retry with exponential backoff (up to 3 attempts via tenacity)
+- OAuth token auto-refresh on 401 responses
+
+**Google Gemini / Gemma API:**
+- 429 / `RESOURCE_EXHAUSTED` — parses `retryDelay` from error response and waits before retrying (up to 3 attempts)
+- 503 / `UNAVAILABLE` — progressive backoff (5s → 10s → 15s)
+- RPM pacing between sequential requests (`60s / configured_rpm`)
+- Batch API rate limiter — tracks concurrent jobs (max 100) and enqueued token budget via semaphore
+
+### Job Detail Enrichment
+
+Matched jobs are enriched with activity stats and client details via a secondary GraphQL query. If the full query fails (e.g., missing OAuth scope for bid statistics), it automatically falls back to a basic query without bid stats — enrichment is non-fatal and never blocks the pipeline.
+
 ## Upwork API
 
 OAuth tokens from `setup_oauth.sh` are valid for 24 hours. The client handles token refresh automatically.

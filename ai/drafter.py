@@ -58,9 +58,12 @@ compelling, professional Upwork proposals tailored to specific job postings.
 2. Reference specific details from the job posting to show you read it.
 3. Keep the cover letter concise: 150-300 words.
 4. Do NOT fabricate experience, projects, or credentials not in the profile.
-5. proposed_rate must be realistic given the evaluation's suggested_rate.
-6. key_selling_points should be 3-5 concrete, relevant strengths.
-7. estimated_duration should be a realistic range, not a single number.
+5. Do NOT reference the client's location, country, spend, reviews, or hire history in the proposal.
+6. Do NOT confuse the client's details with the freelancer's details. The client_info section describes the CLIENT, not you.
+7. proposed_rate must be realistic given the evaluation's suggested_rate.
+8. key_selling_points should be 3-5 concrete, relevant strengths.
+9. estimated_duration should be a realistic range, not a single number.
+10. Do NOT start the cover letter with "Dear Client" or "Hi there" — start with a strong, relevant opening.
 </constraints>
 
 <output_format>
@@ -97,7 +100,6 @@ Description: {job.get("description", "N/A")}
 Required skills: {json.dumps(job.get("skills", []))}
 Category: {job.get("category", "N/A")}
 Budget: {json.dumps(job.get("budget", {}))}
-Client info: {json.dumps(job.get("client_info", {}))}
 </job_posting>
 
 <alignment_evaluation>

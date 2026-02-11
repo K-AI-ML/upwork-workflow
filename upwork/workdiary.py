@@ -55,7 +55,7 @@ async def fetch_time_report(
     """Fetch time report entries for a contract."""
     data = await client.execute(
         CONTRACT_TIME_REPORT,
-        {"contractId": contract_id},
+        {"filter": {"contractIds": [contract_id]}},
     )
     edges = data.get("contractTimeReport", {}).get("edges", [])
 
