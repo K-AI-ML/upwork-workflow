@@ -24,7 +24,6 @@ async def fetch_room_list(client: UpworkClient) -> list[dict[str, Any]]:
     rooms = []
     for edge in edges:
         node = edge.get("node", {})
-        last_story = node.get("lastStory") or {}
         topic = node.get("topic") or ""
         room_name = node.get("roomName") or ""
         rooms.append({
@@ -34,9 +33,6 @@ async def fetch_room_list(client: UpworkClient) -> list[dict[str, Any]]:
             "room_type": node.get("roomType"),
             "contract_id": node.get("contractId"),
             "offer_ids": node.get("offerIds"),
-            "last_message": last_story.get("message"),
-            "last_message_time": last_story.get("createdDateTime"),
-            "last_message_sender": (last_story.get("user") or {}).get("name"),
         })
 
     log.info("upwork_rooms_fetched", count=len(rooms))

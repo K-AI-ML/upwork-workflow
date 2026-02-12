@@ -298,14 +298,6 @@ query RoomList($filter: RoomFilter) {
                 favorite
                 contractId
                 offerIds
-                lastStory {
-                    id
-                    message
-                    createdDateTime
-                    user {
-                        name
-                    }
-                }
             }
         }
     }
