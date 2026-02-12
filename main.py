@@ -1,19 +1,16 @@
 # main.py
 """
-Entry Point — supports two execution modes:
+Entry Point — Cloud Run Service with HTTP endpoints.
 
-1. **Cloud Run** (RUN_MODE=cloudrun, default): HTTP server that runs
-   pipelines on demand, triggered by Cloud Scheduler POST requests.
-   Container scales to zero between runs.
+Cloud Scheduler sends POST requests to trigger pipelines.
+Container scales to zero between runs.
 
-2. **Local** (RUN_MODE=local): APScheduler-based daemon with cron
-   schedules. Runs as a long-lived process.
-
-Cloud Scheduler setup (4 jobs):
-  - Job discovery:  POST /run/jobs       — every 2 hours
-  - Contract sync:  POST /run/contracts  — every 4 hours
-  - Offer check:    POST /run/offers     — every 2 hours
-  - Message sync:   POST /run/messages   — every 30 minutes
+Endpoints:
+  POST /run/jobs      — Job discovery + evaluate + draft + notify
+  POST /run/contracts — Contract sync
+  POST /run/offers    — Offer check
+  POST /run/messages  — Message polling
+  GET  /health        — Health check (also mapped to /)
 """
 
 from __future__ import annotations
@@ -22,6 +19,8 @@ import asyncio
 import os
 import signal
 import sys
+
+from aiohttp import web
 
 from ai.drafter import ProposalDrafter
 from ai.evaluator import JobEvaluator
@@ -59,8 +58,6 @@ class Application:
         await self.upwork.close()
         await self.notifier.close()
         await self.db.close()
-
-    # ── Pipeline runners ──────────────────────────────────────────────────
 
     async def run_jobs(self) -> dict:
         try:
@@ -120,13 +117,15 @@ class Application:
             return {"error": "message_sync_failed"}
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# CLOUD RUN MODE — HTTP server triggered by Cloud Scheduler
-# ══════════════════════════════════════════════════════════════════════════
+async def run() -> None:
+    """Start HTTP server for Cloud Run."""
+    setup_logging()
 
-async def run_cloudrun(settings) -> None:
-    """Start an HTTP server for Cloud Run + Cloud Scheduler."""
-    from aiohttp import web
+    try:
+        settings = get_settings()
+    except Exception:
+        log.exception("config_validation_failed")
+        sys.exit(1)
 
     app_instance = Application(settings)
     await app_instance.startup()
@@ -145,7 +144,7 @@ async def run_cloudrun(settings) -> None:
                 {"error": f"Unknown pipeline: {pipeline}"},
                 status=404,
             )
-        log.info("cloudrun_pipeline_triggered", pipeline=pipeline)
+        log.info("pipeline_triggered", pipeline=pipeline)
         stats = await pipelines[pipeline]()
         return web.json_response(stats)
 
@@ -163,14 +162,14 @@ async def run_cloudrun(settings) -> None:
     web_app.on_shutdown.append(on_shutdown)
 
     port = int(os.environ.get("PORT", 8080))
-    log.info("cloudrun_server_starting", port=port)
+    log.info("server_starting", port=port)
 
     runner = web.AppRunner(web_app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
-    # Wait for shutdown signal
+    # Wait for shutdown signal (SIGTERM from Cloud Run)
     shutdown_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -178,91 +177,6 @@ async def run_cloudrun(settings) -> None:
     await shutdown_event.wait()
 
     await runner.cleanup()
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# LOCAL MODE — APScheduler long-lived process
-# ══════════════════════════════════════════════════════════════════════════
-
-async def run_local(settings) -> None:
-    """Run as long-lived process with APScheduler."""
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
-    app_instance = Application(settings)
-
-    shutdown_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, shutdown_event.set)
-
-    try:
-        await app_instance.startup()
-
-        scheduler = AsyncIOScheduler()
-        hour = settings.schedule_hour
-
-        scheduler.add_job(
-            app_instance.run_jobs, "cron", hour=hour, minute=0,
-            id="job_discovery", replace_existing=True,
-        )
-        scheduler.add_job(
-            app_instance.run_contracts, "interval", hours=4,
-            id="contract_sync", replace_existing=True,
-        )
-        scheduler.add_job(
-            app_instance.run_offers, "interval", hours=2,
-            id="offer_check", replace_existing=True,
-        )
-        scheduler.add_job(
-            app_instance.run_messages, "interval", minutes=30,
-            id="message_sync", replace_existing=True,
-        )
-
-        log.info(
-            "schedules_registered",
-            job_discovery_hour=hour,
-            contract_sync="every 4h",
-            offer_check="every 2h",
-            message_sync="every 30m",
-        )
-
-        scheduler.start()
-
-        # Run initial discovery on startup
-        log.info("running_initial_job_discovery")
-        await app_instance.run_jobs()
-
-        await shutdown_event.wait()
-        scheduler.shutdown(wait=False)
-
-    except KeyboardInterrupt:
-        pass
-    finally:
-        await app_instance.shutdown()
-        log.info("app_stopped")
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# ENTRY POINT
-# ══════════════════════════════════════════════════════════════════════════
-
-async def run() -> None:
-    """Main async entry point — selects mode from settings."""
-    setup_logging()
-
-    try:
-        settings = get_settings()
-    except Exception:
-        log.exception("config_validation_failed")
-        sys.exit(1)
-
-    mode = settings.run_mode
-    log.info("app_starting", mode=mode)
-
-    if mode == "local":
-        await run_local(settings)
-    else:
-        await run_cloudrun(settings)
 
 
 def main() -> None:

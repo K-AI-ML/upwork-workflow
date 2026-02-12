@@ -68,10 +68,6 @@ class Settings(BaseSettings):
     slack_webhook_offers: str
     slack_webhook_activity: str
 
-    # --- Scheduler (Section 10) ---
-    schedule_hour: int = Field(default=9, ge=0, le=23)
-    run_mode: str = Field(default="cloudrun", description="cloudrun or local")
-
     # --- Upwork API constants (from Upwork docs) ---
     upwork_graphql_url: str = "https://api.upwork.com/graphql"
     upwork_token_url: str = "https://www.upwork.com/api/v3/oauth2/token"
