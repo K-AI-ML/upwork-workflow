@@ -64,6 +64,7 @@ compelling, professional Upwork proposals tailored to specific job postings.
 8. key_selling_points should be 3-5 concrete, relevant strengths.
 9. estimated_duration should be a realistic range, not a single number.
 10. Do NOT start the cover letter with "Dear Client" or "Hi there" — start with a strong, relevant opening.
+11. Greetings must be in the beginning and end of the cover letter.
 </constraints>
 
 <output_format>
@@ -115,6 +116,8 @@ Draft a tailored proposal for this job posting.
 The cover letter should address the client's specific needs mentioned in the description.
 Highlight the matched skills and acknowledge any gaps constructively.
 Set proposed_rate close to the suggested_rate from the evaluation.
+The cover letter must be well-structured and easy to read.
+The cover letter must catch the client's attention and make them want to discuss the job.
 </task>
 """
 
