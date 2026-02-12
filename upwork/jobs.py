@@ -214,7 +214,7 @@ async def fetch_job_detail(
         except UpworkGraphQLError as exc:
             if query is JOB_DETAIL:
                 # First query (with bid stats) failed — fall back to basic
-                log.info("job_detail_falling_back_to_basic", upwork_id=upwork_id, error=str(exc)[:200])
+                log.debug("job_detail_falling_back_to_basic", upwork_id=upwork_id, error=str(exc)[:200])
                 continue
             # Basic query also failed — give up
             log.warning("job_detail_fetch_failed", upwork_id=upwork_id, error=str(exc)[:200])
