@@ -158,9 +158,11 @@ async def fetch_jobs(
 
     # Filter out jobs from blocked client locations
     blocked_countries = {"Israel"}
+    blocked_timezones = {"Asia/Jerusalem"}
     filtered_jobs = [
         job for job in unique_jobs
         if (job.get("client_info", {}).get("country") or "") not in blocked_countries
+        and (job.get("client_info", {}).get("timezone") or "") not in blocked_timezones
     ]
     if len(filtered_jobs) < len(unique_jobs):
         log.info(
