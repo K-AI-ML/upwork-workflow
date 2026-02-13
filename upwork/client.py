@@ -221,7 +221,6 @@ class UpworkClient:
 
         # GraphQL errors are returned inside a 200 response
         if "errors" in result and result["errors"]:
-            log.warning("upwork_graphql_errors", errors=result["errors"])
             raise UpworkGraphQLError(result["errors"])
 
         return result.get("data", {})
