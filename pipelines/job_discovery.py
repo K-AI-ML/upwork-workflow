@@ -57,6 +57,7 @@ def _job_model_to_dict(job: Job) -> dict[str, Any]:
         "client_info": job.client_info,
         "job_url": job.job_url,
         "total_applicants": job.total_applicants,
+        "published_at": job.published_at.isoformat() if job.published_at else None,
     }
 
 

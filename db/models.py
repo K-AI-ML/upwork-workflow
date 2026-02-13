@@ -115,6 +115,11 @@ class Job(Base):
         server_default=func.now(),
         doc="When job was fetched from Upwork",
     )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="When the job was published on Upwork (from publishedDateTime)",
+    )
 
     # Relationships
     proposals: Mapped[list[Proposal]] = relationship(back_populates="job", cascade="all, delete-orphan")
