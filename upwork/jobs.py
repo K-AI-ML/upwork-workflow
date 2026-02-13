@@ -8,6 +8,7 @@ Transforms raw GraphQL responses into normalized dicts for database storage.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from log import get_logger
@@ -42,6 +43,19 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
 
     ct = node.get("ciphertext")
     log.debug("job_node_ids", id=node.get("id"), ciphertext=ct)
+
+    published_at = None
+    raw_published = node.get("publishedDateTime")
+    if raw_published:
+        try:
+            published_at = datetime.fromisoformat(
+                str(raw_published).replace("Z", "+00:00")
+            )
+            if published_at.tzinfo is None:
+                published_at = published_at.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError):
+            pass
+
     return {
         "upwork_id": str(node["id"]),
         "job_url": f"https://www.upwork.com/jobs/{ct}" if ct else None,
@@ -65,6 +79,7 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
             "timezone": (client_raw.get("location") or {}).get("timezone"),
         },
         "total_applicants": node.get("totalApplicants"),
+        "published_at": published_at,
         "status": "new",
     }
 
