@@ -43,7 +43,7 @@ class Application:
     def __init__(self, settings) -> None:
         self.settings = settings
         self.db = Database(settings)
-        self.upwork = UpworkClient(settings)
+        self.upwork = UpworkClient(settings, db=self.db)
         self.gemini_limiter = BatchRateLimiter(settings)
         self.evaluator = JobEvaluator(settings, self.gemini_limiter)
         self.drafter = ProposalDrafter(settings, self.gemini_limiter)
@@ -52,6 +52,7 @@ class Application:
     async def startup(self) -> None:
         log.info("app_startup")
         await self.db.create_tables()
+        await self.upwork.load_tokens_from_db()
 
     async def shutdown(self) -> None:
         log.info("app_shutdown")

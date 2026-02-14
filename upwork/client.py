@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from sqlalchemy import func
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from config import Settings
@@ -49,12 +50,14 @@ class UpworkClient:
       - Endpoint: https://api.upwork.com/graphql
       - Auth: OAuth 2.0 with refresh token grant
       - Rate limit: 300 requests/min per IP
+      - Tokens persisted to DB so refresh tokens survive container restarts
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, db=None) -> None:
         self._settings = settings
         self._access_token = settings.upwork_access_token
         self._refresh_token = settings.upwork_refresh_token
+        self._db = db  # Optional Database instance for token persistence
         self._token_expires_at: datetime | None = None
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, connect=10.0),
@@ -72,6 +75,56 @@ class UpworkClient:
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._http.aclose()
+
+    async def load_tokens_from_db(self) -> None:
+        """Load persisted tokens from DB, falling back to env vars."""
+        if not self._db:
+            return
+        try:
+            from sqlalchemy import select
+            from db.models import KeyValue
+
+            async with self._db.session() as session:
+                result = await session.execute(
+                    select(KeyValue).where(KeyValue.key == "upwork_refresh_token")
+                )
+                row = result.scalar_one_or_none()
+                if row:
+                    self._refresh_token = row.value
+                    log.info("upwork_tokens_loaded_from_db")
+
+                result = await session.execute(
+                    select(KeyValue).where(KeyValue.key == "upwork_access_token")
+                )
+                row = result.scalar_one_or_none()
+                if row:
+                    self._access_token = row.value
+        except Exception:
+            log.warning("upwork_tokens_db_load_failed_using_env")
+
+    async def _persist_tokens(self) -> None:
+        """Save current tokens to DB for persistence across restarts."""
+        if not self._db:
+            return
+        try:
+            from sqlalchemy.dialects.postgresql import insert
+            from db.models import KeyValue
+
+            async with self._db.session() as session:
+                for key, value in [
+                    ("upwork_access_token", self._access_token),
+                    ("upwork_refresh_token", self._refresh_token),
+                ]:
+                    stmt = insert(KeyValue).values(key=key, value=value)
+                    stmt = stmt.on_conflict_do_update(
+                        index_elements=["key"],
+                        set_={"value": value, "updated_at": func.now()},
+                    )
+                    await session.execute(stmt)
+                await session.commit()
+            log.info("upwork_tokens_persisted_to_db")
+        except Exception:
+            log.warning("upwork_tokens_persist_failed")
 
     # ── Token Management ─────────────────────────────────────────────────
 
@@ -119,6 +172,7 @@ class UpworkClient:
                 expires_in=expires_in,
                 expires_at=self._token_expires_at.isoformat(),
             )
+            await self._persist_tokens()
         except httpx.HTTPStatusError as exc:
             log.error("upwork_token_refresh_failed", status=exc.response.status_code)
             raise UpworkAuthError(f"Token refresh failed: {exc.response.status_code}") from exc

@@ -227,3 +227,18 @@ class Message(Base):
         default=False,
         doc="Whether Slack notification was sent",
     )
+
+
+class KeyValue(Base):
+    """Simple key-value store for persisting tokens and config across restarts."""
+
+    __tablename__ = "key_value"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
