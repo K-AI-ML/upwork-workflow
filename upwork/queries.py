@@ -22,6 +22,7 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 ciphertext
                 title
                 description
+                publishedDateTime
                 amount {
                     rawValue
                     currency
@@ -71,6 +72,7 @@ query JobContents($ids: [ID!]!) {
     marketplaceJobPostingsContents(ids: $ids) {
         id
         ciphertext
+        publishedDateTime
     }
 }
 """

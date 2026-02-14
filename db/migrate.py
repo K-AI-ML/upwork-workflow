@@ -29,8 +29,19 @@ async def migrate() -> None:
     db = Database(settings)
     log.info("migration_start")
     await db.create_tables()
+    # Add new columns to existing tables (safe for already-updated DBs)
+    async with db.engine.begin() as conn:
+        await conn.run_sync(_add_published_at_if_missing)
     await db.close()
     log.info("migration_complete")
+
+
+def _add_published_at_if_missing(conn) -> None:
+    """Add jobs.published_at column if it does not exist (e.g. existing DBs)."""
+    from sqlalchemy import text
+    conn.execute(text(
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ NULL"
+    ))
 
 
 if __name__ == "__main__":
