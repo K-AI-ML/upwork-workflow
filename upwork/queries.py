@@ -22,7 +22,6 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 ciphertext
                 title
                 description
-                publishedDateTime
                 amount {
                     rawValue
                     currency
@@ -72,7 +71,6 @@ query JobContents($ids: [ID!]!) {
     marketplaceJobPostingsContents(ids: $ids) {
         id
         ciphertext
-        publishedDateTime
     }
 }
 """
@@ -230,8 +228,8 @@ query VendorProposals($filter: VendorProposalFilter) {
 # ── Offers (Section 3.3: offers) ────────────────────────────────────────
 
 OFFERS_BY_ATTRIBUTE = """
-query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
-    offersByAttribute(searchAttribute: $searchAttribute, id: $id) {
+query OffersByAttribute($filter: OfferFilter) {
+    offersByAttribute(filter: $filter) {
         totalCount
         edges {
             node {
