@@ -105,7 +105,7 @@ async def run_offer_check(
     stats = {"offers_found": 0, "notifications_sent": 0, "errors": 0}
 
     try:
-        offers = await fetch_offers(upwork)
+        offers = await fetch_offers(upwork, freelancer_id=settings.upwork_freelancer_id)
         stats["offers_found"] = len(offers)
 
         for offer in offers:

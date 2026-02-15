@@ -228,31 +228,28 @@ query VendorProposals($filter: VendorProposalFilter) {
 # ── Offers (Section 3.3: offers) ────────────────────────────────────────
 
 OFFERS_BY_ATTRIBUTE = """
-query OffersByAttribute($filter: OfferFilter) {
-    offersByAttribute(filter: $filter) {
-        totalCount
-        edges {
-            node {
+query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
+    offersByAttribute(searchAttribute: $searchAttribute, id: $id) {
+        offers {
+            id
+            title
+            terms {
+                chargeRate {
+                    rawValue
+                    currency
+                }
+                engagementType
+            }
+            jobPosting {
                 id
                 title
-                terms {
-                    chargeRate {
-                        rawValue
-                        currency
-                    }
-                    engagementType
-                }
-                jobPosting {
-                    id
-                    title
-                    ciphertext
-                }
-                client {
-                    name
-                }
-                status
-                createdDateTime
+                ciphertext
             }
+            client {
+                name
+            }
+            status
+            createdDateTime
         }
     }
 }

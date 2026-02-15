@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     upwork_access_token: str
     upwork_refresh_token: str
     upwork_tenant_id: str = ""
+    upwork_freelancer_id: str = ""
 
     # --- Google Gemini (Section 4.3) ---
     gemini_api_key: str

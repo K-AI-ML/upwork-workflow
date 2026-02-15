@@ -39,17 +39,17 @@ async def fetch_contract_details(
 
 async def fetch_offers(
     client: UpworkClient,
+    freelancer_id: str = "",
 ) -> list[dict[str, Any]]:
     """Fetch offers for the freelancer."""
     data = await client.execute(
         OFFERS_BY_ATTRIBUTE,
-        {"filter": {}},
+        {"searchAttribute": "FREELANCER", "id": freelancer_id},
     )
-    edges = data.get("offersByAttribute", {}).get("edges", [])
+    raw_offers = data.get("offersByAttribute", {}).get("offers", [])
 
     offers = []
-    for edge in edges:
-        node = edge.get("node", {})
+    for node in raw_offers:
         job_posting = node.get("jobPosting") or {}
         ciphertext = job_posting.get("ciphertext")
         job_url = f"https://www.upwork.com/jobs/{ciphertext}" if ciphertext else ""
