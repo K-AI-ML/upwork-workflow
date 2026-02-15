@@ -244,8 +244,6 @@ query OffersByAttribute($filter: SearchOffersInput!) {
             messageToContractor
             job {
                 id
-                title
-                ciphertext
             }
             client {
                 name

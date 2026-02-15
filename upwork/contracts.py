@@ -54,8 +54,8 @@ async def fetch_offers(
     offers = []
     for node in raw_offers:
         job = node.get("job") or {}
-        ciphertext = job.get("ciphertext")
-        job_url = f"https://www.upwork.com/jobs/{ciphertext}" if ciphertext else ""
+        job_id = job.get("id")
+        job_url = f"https://www.upwork.com/jobs/{job_id}" if job_id else ""
         terms = node.get("offerTerms") or {}
         hourly = terms.get("hourlyTerms") or {}
         fixed = terms.get("fixedPriceTerm") or {}
@@ -67,8 +67,8 @@ async def fetch_offers(
             "state": node.get("state"),
             "type": node.get("type"),
             "message": node.get("messageToContractor"),
-            "job_title": job.get("title"),
             "job_url": job_url,
+            "job_id": job_id,
             "client_name": (node.get("client") or {}).get("name"),
             "hourly_rate": rate,
             "fixed_budget": budget,
