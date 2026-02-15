@@ -44,26 +44,36 @@ async def fetch_offers(
     """Fetch offers for the freelancer."""
     data = await client.execute(
         OFFERS_BY_ATTRIBUTE,
-        {"searchAttribute": "FREELANCER", "id": freelancer_id},
+        {"filter": {
+            "id": freelancer_id,
+            "searchAttribute": "FREELANCER",
+        }},
     )
     raw_offers = data.get("offersByAttribute", {}).get("offers", [])
 
     offers = []
     for node in raw_offers:
-        job_posting = node.get("jobPosting") or {}
-        ciphertext = job_posting.get("ciphertext")
+        job = node.get("job") or {}
+        ciphertext = job.get("ciphertext")
         job_url = f"https://www.upwork.com/jobs/{ciphertext}" if ciphertext else ""
-        terms = node.get("terms") or {}
+        terms = node.get("offerTerms") or {}
+        hourly = terms.get("hourlyTerms") or {}
+        fixed = terms.get("fixedPriceTerm") or {}
+        rate = (hourly.get("rate") or {}).get("rawValue")
+        budget = (fixed.get("budget") or {}).get("rawValue")
         offers.append({
             "id": node.get("id"),
             "title": node.get("title"),
-            "status": node.get("status"),
-            "created_at": node.get("createdDateTime"),
-            "job_title": job_posting.get("title"),
+            "state": node.get("state"),
+            "type": node.get("type"),
+            "message": node.get("messageToContractor"),
+            "job_title": job.get("title"),
             "job_url": job_url,
             "client_name": (node.get("client") or {}).get("name"),
-            "rate": (terms.get("chargeRate") or {}).get("rawValue"),
-            "engagement_type": terms.get("engagementType"),
+            "hourly_rate": rate,
+            "fixed_budget": budget,
+            "weekly_hours_limit": hourly.get("weeklyHoursLimit"),
+            "start_date": terms.get("expectedStartDate"),
         })
 
     log.info("upwork_offers_fetched", count=len(offers))

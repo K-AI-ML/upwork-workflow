@@ -227,20 +227,22 @@ query VendorProposals($filter: VendorProposalFilter) {
 
 # ── Offers (Section 3.3: offers) ────────────────────────────────────────
 
+# Offers query — schema from introspection:
+# offersByAttribute(filter: SearchOffersInput!) -> OfferList { offers: [Offer] }
+# SearchOffersInput: id! (freelancer ID), searchAttribute! (FREELANCER), states, limit, page
+# Offer: id, title, state, job { id title ciphertext }, client { name },
+#         offerTerms { hourlyTerms { rate { rawValue currency } } fixedPriceTerm { budget { rawValue currency } } }
 OFFERS_BY_ATTRIBUTE = """
-query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
-    offersByAttribute(searchAttribute: $searchAttribute, id: $id) {
+query OffersByAttribute($filter: SearchOffersInput!) {
+    offersByAttribute(filter: $filter) {
         offers {
             id
             title
-            terms {
-                chargeRate {
-                    rawValue
-                    currency
-                }
-                engagementType
-            }
-            jobPosting {
+            description
+            state
+            type
+            messageToContractor
+            job {
                 id
                 title
                 ciphertext
@@ -248,8 +250,22 @@ query OffersByAttribute($searchAttribute: OfferSearchAttribute!, $id: ID!) {
             client {
                 name
             }
-            status
-            createdDateTime
+            offerTerms {
+                hourlyTerms {
+                    rate {
+                        rawValue
+                        currency
+                    }
+                    weeklyHoursLimit
+                }
+                fixedPriceTerm {
+                    budget {
+                        rawValue
+                        currency
+                    }
+                }
+                expectedStartDate
+            }
         }
     }
 }
