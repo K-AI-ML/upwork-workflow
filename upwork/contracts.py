@@ -46,7 +46,8 @@ async def fetch_offers(
         OFFERS_BY_ATTRIBUTE,
         {"filter": {
             "id": freelancer_id,
-            "searchAttribute": "FREELANCER",
+            "searchAttribute": "VendorUser",
+            "states": ["New", "Submitted"],
         }},
     )
     raw_offers = data.get("offersByAttribute", {}).get("offers", [])

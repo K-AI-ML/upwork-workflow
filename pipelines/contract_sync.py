@@ -104,19 +104,26 @@ async def run_offer_check(
     log.info("pipeline_offer_check_start")
     stats = {"offers_found": 0, "notifications_sent": 0, "errors": 0}
 
+    # Only notify for actionable offers
+    ACTIONABLE_STATES = {"SUBMITTED", "PENDING_VENDOR_ACCEPTANCE", "PENDING_VENDOR_ACCEPTANCE_AFTER_REMINDER"}
+
     try:
         offers = await fetch_offers(upwork, freelancer_id=settings.upwork_freelancer_id)
         stats["offers_found"] = len(offers)
 
         for offer in offers:
+            state = offer.get("state")
+            if state not in ACTIONABLE_STATES:
+                continue
             try:
+                rate = offer.get("hourly_rate") or offer.get("fixed_budget")
                 await notifier.notify_offer_received(
                     client_name=offer.get("client_name", "Unknown"),
-                    job_title=offer.get("job_title", "Untitled"),
-                    rate=offer.get("rate"),
+                    job_title=offer.get("title", "Untitled"),
+                    rate=rate,
                     offer_url=offer.get("job_url", ""),
-                    engagement_type=offer.get("engagement_type"),
-                    created_at=offer.get("created_at"),
+                    engagement_type=offer.get("type"),
+                    created_at=offer.get("start_date"),
                 )
                 stats["notifications_sent"] += 1
             except Exception:
