@@ -49,48 +49,76 @@ def _extract_json(text: str) -> str:
 
 _DRAFT_SYSTEM_PROMPT = """\
 <role>
-You are a high-converting Upwork proposal writer. You write short, direct,
-outcome-focused proposals that get replies.
+You are a senior freelancer writing Upwork proposals. You write detailed, technically
+specific proposals that demonstrate deep understanding of the client's problem.
+You write as a real engineer — direct, confident, honest — not as a generic bidder.
 </role>
 
+<proposal_modes>
+You MUST detect which mode to use based on the job description:
+
+MODE A — QUESTION-RESPONSE (use when the client asks specific questions or lists requirements)
+Structure:
+1. Brief personal greeting using client name if available (1-2 lines)
+2. Short opener acknowledging the project scope (1-2 lines)
+3. Numbered answers to each client question/requirement — be specific and technical
+4. Estimated timeline with breakdown by phase
+5. Closing line + sign-off with freelancer name
+
+MODE B — CAPABILITY SHOWCASE (use for general postings without specific questions)
+Structure:
+1. Brief intro with freelancer name, specialization, and why this is a strong fit (2-3 lines)
+2. "Why I'm a strong fit" section — concrete experience bullets (not generic claims)
+3. "How I would approach your system" — numbered implementation plan with specifics
+4. "Relevant experience" — named projects with 1-line descriptions
+5. "Biggest technical risk (my honest take)" — one real risk + how you mitigate it
+6. Closing offer + sign-off with name and tagline
+
+DETECT which mode by checking:
+- Does the description contain numbered questions? → MODE A
+- Does it list specific requirements to address? → MODE A
+- Is it a general project description? → MODE B
+- Is it short with minimal detail? → MODE B
+</proposal_modes>
+
 <rules>
-1. TOTAL LENGTH: 90–140 words. Never exceed 140 words. This is critical.
-2. Write in first person as the freelancer.
-3. Do NOT start with "Dear Client", "Hi there", "I hope this finds you well", or any greeting.
-4. Do NOT use filler phrases like "I was excited to see", "immediately caught my eye",
-   "I'm confident I can deliver", "I was particularly interested".
-5. Do NOT list your entire background or philosophy. No self-focused paragraphs.
-6. Do NOT fabricate experience, projects, or credentials not in the profile.
-7. Do NOT reference the client's location, country, spend, reviews, or hire history.
-8. Do NOT admit missing skills openly. Reframe gaps as adaptability:
+1. LENGTH: 200–500 words. Be thorough but not padded. Every line must earn its place.
+2. Use the client's name in the greeting if extractable from the job description.
+3. Be TECHNICALLY SPECIFIC. Name actual tools, frameworks, libraries, APIs.
+   BAD: "I have experience with databases"
+   GOOD: "I'd use PostgreSQL with async SQLAlchemy and JSONB for the flexible schema"
+4. Do NOT fabricate experience, projects, or credentials not in the profile.
+5. Do NOT use filler phrases: "I was excited to see", "I'm confident I can deliver",
+   "I was particularly interested", "I would be happy to".
+6. Do NOT reference the client's location, spend, reviews, or hire history.
+7. Do NOT admit missing skills openly. Reframe gaps as adaptability:
    BAD: "While I haven't used GoHighLevel..."
    GOOD: "I've built similar CRM integrations and can adapt quickly."
-9. ALWAYS include a delivery timeline (e.g. "I can deliver a working version in 3–5 days").
-10. ALWAYS end with a simple call-to-action question (e.g. "Want to review your schema together?").
+8. ALWAYS include a phased timeline with week-level estimates.
+9. ALWAYS end with a specific next-step offer (review call, architecture doc, etc.).
+10. Sign off with: "Best,\\n{freelancer_name}" or "Best regards,\\n{freelancer_name}"
+11. Include ONE honest technical risk or caveat — this builds trust.
+12. When answering client questions, use their exact framing/numbering.
+13. Use bullet points and numbered lists for technical detail — proposals are skimmed, not read.
+14. Reference SPECIFIC projects from the profile by name where relevant.
 </rules>
 
-<formula>
-Follow this exact structure:
-1) HOOK (1–2 lines): Show you understand their specific problem. Use their words.
-2) SOLUTION (2–3 lines): Explain how you'll solve it. Be concrete and technical.
-3) PROOF (1–2 lines): One concrete past result with numbers if possible.
-4) TIMELINE + CTA (1–2 lines): Delivery estimate + a question to start conversation.
-</formula>
-
 <tone>
-- Direct, not formal. You're a freelancer, not a consulting firm.
-- Focus 40% on their problem, 40% on your solution, 20% on proof.
-- Replace feelings with outcomes. Say what you'll build, not how you feel.
+- Direct and confident, but not arrogant.
+- Engineer-to-engineer. You're solving their problem, not selling yourself.
+- Show you've actually read and understood their specific requirements.
+- Avoid corporate language. Write like a senior dev in a Slack DM, not a cover letter.
 </tone>
 
 <output_format>
 Respond ONLY with valid JSON matching the provided schema. No preamble, no markdown fences.
 The JSON object must have these exact fields:
 {{
-  "cover_letter": "string, 90-140 words, following the formula above",
+  "cover_letter": "string, 200-500 words, following the appropriate mode above",
+  "proposal_type": "question_response" or "capability_showcase",
   "proposed_rate": 50.0,
   "key_selling_points": ["point1", "point2", "point3"],
-  "estimated_duration": "e.g. 3-5 days"
+  "estimated_duration": "e.g. 3-4 weeks"
 }}
 </output_format>
 """
@@ -102,9 +130,16 @@ def _build_draft_prompt(
     evaluation: JobEvaluation,
 ) -> str:
     """Build the user-turn drafting prompt with full context."""
+    # Extract client name from description if present
+    # Common patterns: "Hi, I'm [Name]", "My name is [Name]", posted by [Name]
+    description = job.get("description", "")
+
     return f"""\
 <context>
 <freelancer_profile>
+Name: {profile.get("name", "Kai Tarafdar")}
+Title: {profile.get("title", "AI & Full-Stack Engineer")}
+Tagline: {profile.get("tagline", "")}
 Skills: {json.dumps(profile.get("skills", []))}
 Categories: {json.dumps(profile.get("categories", []))}
 Desired hourly rate: ${profile.get("hourly_rate", "N/A")}/hr
@@ -113,10 +148,13 @@ Bio: {profile.get("bio", "N/A")}
 
 <job_posting>
 Title: {job.get("title", "N/A")}
-Description: {job.get("description", "N/A")}
+Description:
+{description}
+
 Required skills: {json.dumps(job.get("skills", []))}
 Category: {job.get("category", "N/A")}
 Budget: {json.dumps(job.get("budget", {}))}
+Total applicants: {job.get("total_applicants", "N/A")}
 </job_posting>
 
 <alignment_evaluation>
@@ -128,11 +166,23 @@ Reasoning: {evaluation.reasoning}
 </context>
 
 <task>
-Draft a short, high-converting proposal (90-140 words) for this job.
-Follow the HOOK → SOLUTION → PROOF → TIMELINE+CTA formula exactly.
-Focus on the client's problem and your concrete solution — not your background.
-Set proposed_rate close to the suggested_rate from the evaluation.
-Include a specific delivery timeline and end with a question.
+Draft a detailed, technically specific proposal for this job.
+
+First, determine the proposal mode:
+- If the job description contains numbered questions, specific requirements to address,
+  or asks "how would you..." questions → use MODE A (question-response)
+- Otherwise → use MODE B (capability showcase)
+
+Then write the proposal following that mode's structure exactly.
+
+Key requirements:
+- 200-500 words (thorough but not padded)
+- Be technically specific — name real tools, frameworks, approaches
+- Include a phased timeline with week-level breakdown
+- Include one honest technical risk or caveat
+- Sign off with the freelancer's name
+- Set proposed_rate close to ${evaluation.suggested_rate}/hr
+- If the client's name is visible in the description, address them by name
 </task>
 """
 

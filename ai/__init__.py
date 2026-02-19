@@ -57,14 +57,23 @@ class ProposalDraft(BaseModel):
     """AI-generated proposal draft for a matched job."""
 
     cover_letter: str = Field(
-        description="Tailored proposal cover letter text addressing the client's needs.",
+        description=(
+            "Detailed, technically specific proposal (200-500 words). "
+            "Uses MODE A (question-response) when the job has specific questions, "
+            "or MODE B (capability showcase) for general postings. "
+            "Must include phased timeline, honest technical risk, and sign-off with name."
+        ),
+    )
+    proposal_type: str = Field(
+        default="capability_showcase",
+        description="Either 'question_response' or 'capability_showcase' based on the job description.",
     )
     key_selling_points: list[str] = Field(
         default_factory=list,
-        description="Bullet points highlighting why the freelancer is a strong fit.",
+        description="Top 3-5 concrete reasons the freelancer is a strong fit for this specific job.",
     )
     estimated_duration: str = Field(
-        description="Estimated project duration, e.g. '2-3 weeks' or '1 month'.",
+        description="Estimated project duration with phase breakdown, e.g. '3-4 weeks'.",
     )
     proposed_rate: float = Field(
         ge=0,

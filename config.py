@@ -104,6 +104,18 @@ class Settings(BaseSettings):
     # --- Freelancer Profile (provided in prompt, not from DB/Upwork) ---
     # The profile is embedded into the Gemini evaluation prompt so the LLM
     # can make a binary match decision against each job posting.
+    profile_name: str = Field(
+        default="",
+        description="Freelancer's full name for proposal sign-off",
+    )
+    profile_title: str = Field(
+        default="",
+        description="Professional title, e.g. 'AI & Full-Stack Engineer'",
+    )
+    profile_tagline: str = Field(
+        default="",
+        description="Short tagline for sign-off, e.g. 'RAG • NLP • Data Pipelines • Claude/OpenAI'",
+    )
     profile_skills: str = Field(
         default="[]",
         description='JSON array of skills, e.g. \'["Python", "FastAPI", "PostgreSQL"]\'',
@@ -135,6 +147,9 @@ class Settings(BaseSettings):
         Parses the JSON string fields into Python lists.
         """
         return {
+            "name": self.profile_name,
+            "title": self.profile_title,
+            "tagline": self.profile_tagline,
             "skills": json.loads(self.profile_skills),
             "categories": json.loads(self.profile_categories),
             "hourly_rate": self.profile_hourly_rate,
