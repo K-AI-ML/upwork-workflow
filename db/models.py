@@ -109,16 +109,21 @@ class Job(Base):
         nullable=True,
         doc="Number of proposals at time of fetch",
     )
+    published_date_time: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        doc="Upwork publish timestamp (ISO-8601)",
+    )
+    relevance: Mapped[dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        doc="Upwork relevance metrics (effectiveCandidates, hoursInactive, etc.)",
+    )
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
         doc="When job was fetched from Upwork",
-    )
-    published_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
-        doc="When the job was published on Upwork (from publishedDateTime)",
     )
 
     # Relationships

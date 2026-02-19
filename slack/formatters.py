@@ -84,8 +84,15 @@ def format_job_match(
     is_match = evaluation.get("is_match", False)
     indicator = "✅ MATCH" if is_match else "❌ SKIP"
 
+    # Priority badge from composite scoring (relevance + recency + budget + rating)
+    priority_badge = job.get("_priority_badge", "")
+    priority_score = job.get("_priority_score")
+    priority_display = ""
+    if priority_badge and priority_score is not None:
+        priority_display = f"  {priority_badge} ({priority_score})"
+
     # Fallback plain text (shown in notifications / accessibility)
-    fallback = f"{indicator} — {title}"
+    fallback = f"{indicator}{priority_display} — {title}"
 
     # Skills
     matched = evaluation.get("matched_skills", [])
@@ -156,24 +163,6 @@ def format_job_match(
     activity = job.get("activity", {})
     total_applicants = job.get("total_applicants")
     activity_parts = []
-    published_at = job.get("published_at")
-    if published_at:
-        try:
-            from datetime import datetime, timezone
-            dt = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
-            now = datetime.now(timezone.utc)
-            delta = now - dt
-            if delta.days > 0:
-                time_str = f"{delta.days}d ago"
-            elif delta.seconds >= 3600:
-                time_str = f"{delta.seconds // 3600}h ago"
-            elif delta.seconds >= 60:
-                time_str = f"{delta.seconds // 60}m ago"
-            else:
-                time_str = "just now"
-            activity_parts.append(f"📅 Posted: {time_str} ({dt.strftime('%b %d, %Y %H:%M UTC')})")
-        except (ValueError, TypeError):
-            activity_parts.append(f"📅 Posted: {published_at}")
     if total_applicants is not None:
         activity_parts.append(f"📨 {total_applicants} proposals")
     if activity.get("interviewing") is not None:
@@ -228,8 +217,8 @@ def format_job_match(
     reasoning = evaluation.get("reasoning", "")
 
     blocks: list[dict[str, Any]] = [
-        # Header with link
-        _section(f"{indicator}  <{url}|*{title}*>"),
+        # Header with link and priority badge
+        _section(f"{indicator}{priority_display}  <{url}|*{title}*>"),
         _divider(),
         # Skills
         _fields([

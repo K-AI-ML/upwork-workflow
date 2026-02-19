@@ -22,6 +22,7 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 ciphertext
                 title
                 description
+                publishedDateTime
                 amount {
                     rawValue
                     currency
@@ -58,6 +59,12 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                     }
                 }
                 totalApplicants
+                relevance {
+                    effectiveCandidates
+                    recommendedEffectiveCandidates
+                    uniqueImpressions
+                    hoursInactive
+                }
             }
         }
     }

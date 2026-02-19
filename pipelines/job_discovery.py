@@ -32,6 +32,7 @@ from typing import Any
 
 from ai.drafter import ProposalDrafter
 from ai.evaluator import JobEvaluator
+from ai.priority import sort_by_priority
 from ai.schemas import JobEvaluation
 from config import Settings
 from db.client import Database
@@ -57,7 +58,8 @@ def _job_model_to_dict(job: Job) -> dict[str, Any]:
         "client_info": job.client_info,
         "job_url": job.job_url,
         "total_applicants": job.total_applicants,
-        "published_at": job.published_at.isoformat() if job.published_at else None,
+        "published_date_time": job.published_date_time,
+        "relevance": job.relevance,
     }
 
 
@@ -227,6 +229,11 @@ async def run_job_discovery(
         if detail:
             jd["activity"] = detail["activity"]
             jd["client_detail"] = detail["client_detail"]
+
+    # ── Step 5d: Rank matched jobs by composite priority score ────────────
+    # Combines relevance, recency, client spend, and client rating.
+    # Highest-priority jobs are drafted and notified first.
+    matched_job_dicts = sort_by_priority(matched_job_dicts)
 
     # ── Step 6: BATCH draft proposals for matched jobs ───────────────────
     try:

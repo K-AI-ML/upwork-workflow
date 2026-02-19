@@ -8,7 +8,6 @@ Transforms raw GraphQL responses into normalized dicts for database storage.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 
 from log import get_logger
@@ -27,6 +26,7 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
     """
     client_raw = node.get("client") or {}
     skills_raw = node.get("skills") or []
+    relevance_raw = node.get("relevance") or {}
 
     budget: dict[str, Any] = {}
     if node.get("amount"):
@@ -43,24 +43,12 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
 
     ct = node.get("ciphertext")
     log.debug("job_node_ids", id=node.get("id"), ciphertext=ct)
-
-    published_at = None
-    raw_published = node.get("publishedDateTime")
-    if raw_published:
-        try:
-            published_at = datetime.fromisoformat(
-                str(raw_published).replace("Z", "+00:00")
-            )
-            if published_at.tzinfo is None:
-                published_at = published_at.replace(tzinfo=timezone.utc)
-        except (ValueError, TypeError):
-            pass
-
     return {
         "upwork_id": str(node["id"]),
         "job_url": f"https://www.upwork.com/jobs/{ct}" if ct else None,
         "title": node.get("title", ""),
         "description": node.get("description", ""),
+        "published_date_time": node.get("publishedDateTime"),
         "skills": [
             {"id": s.get("id"), "name": s.get("prettyName") or s.get("name")}
             for s in skills_raw
@@ -79,7 +67,12 @@ def _normalize_job(node: dict[str, Any]) -> dict[str, Any]:
             "timezone": (client_raw.get("location") or {}).get("timezone"),
         },
         "total_applicants": node.get("totalApplicants"),
-        "published_at": published_at,
+        "relevance": {
+            "effective_candidates": relevance_raw.get("effectiveCandidates"),
+            "recommended_effective_candidates": relevance_raw.get("recommendedEffectiveCandidates"),
+            "unique_impressions": relevance_raw.get("uniqueImpressions"),
+            "hours_inactive": relevance_raw.get("hoursInactive"),
+        },
         "status": "new",
     }
 
@@ -95,47 +88,62 @@ async def fetch_jobs(
     """
     Search Upwork for jobs matching the given filters.
 
-    Architecture Section 2.1 data flow:
-      Scheduler → Upwork GraphQL API → Fetch Job Postings
+    Performs a dual fetch per keyword — one sorted by RELEVANCE (best fit)
+    and one by RECENCY (freshest posts) — then merges and deduplicates.
+    This ensures we catch both high-quality matches and brand-new listings
+    that haven't been ranked yet.
 
-    Uses MarketplaceJobPostingsSearchFilter from the Upwork API docs.
     Returns normalized job dicts ready for database upsert.
     """
     all_jobs: list[dict[str, Any]] = []
 
+    sort_modes = [
+        [{"field": "RELEVANCE"}],
+        [{"field": "RECENCY"}],
+    ]
+
     for keyword in search_keywords:
-        log.info("upwork_job_search", keyword=keyword)
+        for sort_attrs in sort_modes:
+            sort_name = sort_attrs[0]["field"]
+            log.info("upwork_job_search", keyword=keyword, sort=sort_name)
 
-        variables: dict[str, Any] = {
-            "filter": {
-                "searchExpression_eq": keyword,
-            },
-        }
+            variables: dict[str, Any] = {
+                "filter": {
+                    "searchExpression_eq": keyword,
+                },
+                "sortAttributes": sort_attrs,
+            }
 
-        if skill_ids:
-            variables["filter"]["skillExpression_eq"] = ",".join(skill_ids)
-        if category_ids:
-            variables["filter"]["categoryIds_any"] = category_ids
-        if budget_min is not None or budget_max is not None:
-            budget_range: dict[str, int] = {}
-            if budget_min is not None:
-                budget_range["rangeStart"] = budget_min
-            if budget_max is not None:
-                budget_range["rangeEnd"] = budget_max
-            variables["filter"]["budgetRange_eq"] = budget_range
+            if skill_ids:
+                variables["filter"]["skillExpression_eq"] = ",".join(skill_ids)
+            if category_ids:
+                variables["filter"]["categoryIds_any"] = category_ids
+            if budget_min is not None or budget_max is not None:
+                budget_range: dict[str, int] = {}
+                if budget_min is not None:
+                    budget_range["rangeStart"] = budget_min
+                if budget_max is not None:
+                    budget_range["rangeEnd"] = budget_max
+                variables["filter"]["budgetRange_eq"] = budget_range
 
-        data = await client.execute(SEARCH_JOBS, variables)
+            data = await client.execute(SEARCH_JOBS, variables)
 
-        search_result = data.get("marketplaceJobPostingsSearch", {})
-        edges = search_result.get("edges", [])
-        total = search_result.get("totalCount", 0)
+            search_result = data.get("marketplaceJobPostingsSearch", {})
+            edges = search_result.get("edges", [])
+            total = search_result.get("totalCount", 0)
 
-        log.info("upwork_job_search_results", keyword=keyword, total=total, fetched=len(edges))
+            log.info(
+                "upwork_job_search_results",
+                keyword=keyword,
+                sort=sort_name,
+                total=total,
+                fetched=len(edges),
+            )
 
-        for edge in edges:
-            node = edge.get("node", {})
-            if node.get("id"):
-                all_jobs.append(_normalize_job(node))
+            for edge in edges:
+                node = edge.get("node", {})
+                if node.get("id"):
+                    all_jobs.append(_normalize_job(node))
 
     # Deduplicate by upwork_id across keyword searches
     seen: set[str] = set()
