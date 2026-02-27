@@ -23,11 +23,6 @@ query SearchJobs($filter: MarketplaceJobPostingsSearchFilter, $sortAttributes: [
                 title
                 description
                 publishedDateTime
-                amount {
-                    rawValue
-                    currency
-                    displayValue
-                }
                 skills {
                     id
                     name
